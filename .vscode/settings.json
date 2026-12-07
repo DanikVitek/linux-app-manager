@@ -1,5 +1,10 @@
 {
   "rust-analyzer.cargo.features": "all",
+  "rust-analyzer.rustfmt.overrideCommand": [
+    "leptosfmt",
+    "--stdin",
+    "--rustfmt"
+  ],
   "rust-analyzer.procMacro.ignored": {
     "leptos_macro": [
       // optional:

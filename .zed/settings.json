@@ -12,6 +12,13 @@
           },
           "allFeatures": true // Enable all features
         },
+        "rustfmt": {
+          "overrideCommand": [
+            "leptosfmt",
+            "--stdin",
+            "--rustfmt",
+          ]
+        },
         "procMacro": {
           "ignored": {
             "leptos_macro": [
