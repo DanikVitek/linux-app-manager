@@ -13,10 +13,8 @@ use crate::i18n::{
 /// Editable settings form.
 #[component]
 pub fn SettingsPanel(
-    locale: ReadSignal<Locale>,
-    set_locale: WriteSignal<Locale>,
-    settings: ReadSignal<Settings>,
-    set_settings: WriteSignal<Settings>,
+    locale: RwSignal<Locale>,
+    settings: RwSignal<Settings>,
     locations: ReadSignal<Vec<(String, String)>>,
     set_error: WriteSignal<Option<String>>,
 ) -> impl IntoView {
@@ -27,7 +25,7 @@ pub fn SettingsPanel(
 
     Effect::new(move |_| {
         let current = settings.get();
-        set_root.set(current.install_root.clone().unwrap_or_default());
+        set_root.set(current.install_root.clone().unwrap_or_default().to_string());
         set_group.set(current.group_by_category);
         set_hidden.set(current.show_hidden);
     });
@@ -38,15 +36,15 @@ pub fn SettingsPanel(
         next.install_root = if root.trim().is_empty() {
             None
         } else {
-            Some(root.trim().to_owned())
+            Some(root.trim().into())
         };
         next.group_by_category = group.get_untracked();
         next.show_hidden = hidden.get_untracked();
-        next.locale = Some(locale.get_untracked().tag().to_owned());
+        next.locale = Some(locale.get_untracked().tag().into());
         spawn_local(async move {
             match api::set_settings(&next).await {
                 Ok(stored) => {
-                    set_settings.set(stored);
+                    settings.set(stored);
                     set_saved.set(true);
                 }
                 Err(error) => set_error.set(Some(error)),
@@ -72,7 +70,9 @@ pub fn SettingsPanel(
                 <span>{move || t(locale.get(), "settings.locale")}</span>
                 <select
                     prop:value=move || locale.get().tag()
-                    on:change=move |event| set_locale.set(Locale::from_tag(&event_target_value(&event)))
+                    on:change=move |event| {
+                        locale.set(Locale::from_tag(&event_target_value(&event)))
+                    }
                 >
                     <For each=Locale::all key=|option| option.tag() let:option>
                         <option value=option.tag()>{option.label()}</option>
@@ -102,9 +102,15 @@ pub fn SettingsPanel(
                 <button class="primary" on:click=save>
                     {move || t(locale.get(), "settings.save")}
                 </button>
-                {move || saved.get().then(|| view! {
-                    <span class="ok">{move || t(locale.get(), "settings.saved")}</span>
-                })}
+                {move || {
+                    saved
+                        .get()
+                        .then(|| {
+                            view! {
+                                <span class="ok">{move || t(locale.get(), "settings.saved")}</span>
+                            }
+                        })
+                }}
             </div>
 
             <h3>{move || t(locale.get(), "settings.locations")}</h3>

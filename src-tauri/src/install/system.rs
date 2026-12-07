@@ -47,10 +47,10 @@ pub fn list_packages(
         packages.extend(text.lines().filter_map(|line| {
             let (name, version) = line.split_once(' ')?;
             Some(SystemPackage {
-                name: name.to_owned(),
-                version: Some(version.to_owned()),
+                name: name.to_owned().into(),
+                version: Some(version.to_owned().into()),
                 summary: None,
-                manager: "pacman".to_owned(),
+                manager: "pacman".into(),
                 installed: true,
             })
         }));
@@ -107,10 +107,10 @@ fn parse_tabbed(text: &str, manager: &str, installed: bool) -> Vec<SystemPackage
             let version = parts.next().map(str::trim).filter(|part| !part.is_empty());
             let summary = parts.next().map(str::trim).filter(|part| !part.is_empty());
             Some(SystemPackage {
-                name: name.to_owned(),
-                version: version.map(str::to_owned),
-                summary: summary.map(str::to_owned),
-                manager: manager.to_owned(),
+                name: name.to_owned().into(),
+                version: version.map(|v| v.to_owned().into()),
+                summary: summary.map(|v| v.to_owned().into()),
+                manager: manager.to_owned().into(),
                 installed,
             })
         })
@@ -126,7 +126,7 @@ mod tests {
         let text = "vim\t9.1-1\tThe vim editor\nbash\t5.2\tThe shell\n\n";
         let packages = parse_tabbed(text, "dnf", true);
         assert_eq!(packages.len(), 2);
-        assert_eq!(packages[0].name, "vim");
+        assert_eq!(packages[0].name.as_ref(), "vim");
         assert_eq!(packages[0].version.as_deref(), Some("9.1-1"));
         assert_eq!(packages[0].summary.as_deref(), Some("The vim editor"));
     }

@@ -17,17 +17,17 @@ pub struct DesktopFile {
 pub struct DesktopEntry {
     pub path: PathBuf,
     /// Desktop file id: the relative path with `/` replaced by `-`.
-    pub id: String,
-    pub name: String,
-    pub generic_name: Option<String>,
-    pub comment: Option<String>,
-    pub icon: Option<String>,
-    pub exec: Option<String>,
-    pub categories: Vec<String>,
-    pub mime_types: Vec<String>,
+    pub id: Box<str>,
+    pub name: Box<str>,
+    pub generic_name: Option<Box<str>>,
+    pub comment: Option<Box<str>>,
+    pub icon: Option<Box<str>>,
+    pub exec: Option<Box<str>>,
+    pub categories: Vec<Box<str>>,
+    pub mime_types: Vec<Box<str>>,
     pub no_display: bool,
     pub hidden: bool,
-    pub version: Option<String>,
+    pub version: Option<Box<str>>,
     pub flatpak: bool,
 }
 
@@ -113,7 +113,7 @@ impl DesktopEntry {
     /// Build an entry from a desktop file, resolving localized names.
     pub fn from_file(
         path: &Path,
-        id: String,
+        id: Box<str>,
         locale: Option<&str>,
     ) -> Result<Self, crate::error::Error> {
         let file = DesktopFile::from_path(path)?;
@@ -125,7 +125,7 @@ impl DesktopEntry {
             )));
         }
         let name = localized(&file, "Desktop Entry", "Name", locale)
-            .unwrap_or_else(|| "Unnamed application".to_owned());
+            .unwrap_or_else(|| "Unnamed application".into());
         let categories = list_value(file.get("Desktop Entry", "Categories"));
         let mime_types = list_value(file.get("Desktop Entry", "MimeType"));
         Ok(Self {
@@ -134,8 +134,12 @@ impl DesktopEntry {
             name,
             generic_name: localized(&file, "Desktop Entry", "GenericName", locale),
             comment: localized(&file, "Desktop Entry", "Comment", locale),
-            icon: file.get("Desktop Entry", "Icon").map(str::to_owned),
-            exec: file.get("Desktop Entry", "Exec").map(str::to_owned),
+            icon: file
+                .get("Desktop Entry", "Icon")
+                .map(|s| s.into()),
+            exec: file
+                .get("Desktop Entry", "Exec")
+                .map(|s| s.into()),
             categories,
             mime_types,
             no_display: is_true(file.get("Desktop Entry", "NoDisplay")),
@@ -144,7 +148,7 @@ impl DesktopEntry {
                 .get("Desktop Entry", "X-AppImage-Version")
                 .or_else(|| file.get("Desktop Entry", "X-Flatpak-Version"))
                 .or_else(|| file.get("Desktop Entry", "X-Version"))
-                .map(str::to_owned),
+                .map(|s| s.into()),
             flatpak: file.get("Desktop Entry", "X-Flatpak").is_some(),
         })
     }
@@ -156,33 +160,34 @@ pub fn localized(
     group: &str,
     key: &str,
     locale: Option<&str>,
-) -> Option<String> {
+) -> Option<Box<str>> {
     if let Some(locale) = locale {
         for candidate in locale_candidates(locale) {
             let localized_key = format!("{key}[{candidate}]");
             if let Some(value) = file.get(group, &localized_key) {
-                return Some(value.to_owned());
+                return Some(value.into());
             }
         }
     }
-    file.get(group, key).map(str::to_owned)
+    file.get(group, key).map(|s| s.into())
 }
 
 /// Candidate locale spellings, most specific first.
-fn locale_candidates(locale: &str) -> Vec<String> {
+fn locale_candidates(locale: &str) -> Vec<Box<str>> {
     let without_encoding = locale.split('.').next().unwrap_or(locale);
     let normalized = without_encoding.replace('-', "_");
-    let mut candidates = vec![normalized.clone()];
+    let mut candidates: Vec<Box<str>> = Vec::with_capacity(3);
+    candidates.push(normalized.clone().into());
     let (base, modifier) = match normalized.split_once('@') {
         Some((base, modifier)) => (base, Some(modifier)),
         None => (normalized.as_str(), None),
     };
     let language = base.split('_').next().unwrap_or(base);
     if base != language {
-        candidates.push(language.to_owned());
+        candidates.push(language.into());
     }
     if let Some(modifier) = modifier {
-        candidates.push(format!("{language}@{modifier}"));
+        candidates.push(format!("{language}@{modifier}").into());
     }
     candidates
 }
@@ -192,14 +197,16 @@ fn is_true(value: Option<&str>) -> bool {
 }
 
 /// Split a semicolon-separated desktop value.
-pub fn list_value(value: Option<&str>) -> Vec<String> {
-    value
-        .unwrap_or_default()
-        .split(';')
-        .map(str::trim)
-        .filter(|part| !part.is_empty())
-        .map(str::to_owned)
-        .collect()
+pub fn list_value(value: Option<&str>) -> Vec<Box<str>> {
+    let parts = value.unwrap_or_default();
+    let mut out: Vec<Box<str>> = Vec::with_capacity(parts.split(';').count());
+    for part in parts.split(';') {
+        let part = part.trim();
+        if !part.is_empty() {
+            out.push(part.into());
+        }
+    }
+    out
 }
 
 /// Unescape a desktop entry value.
@@ -290,7 +297,7 @@ pub fn exec_tokens(exec: &str) -> Vec<(core::ops::Range<usize>, String)> {
 }
 
 /// The program a desktop entry executes, skipping `env` assignments.
-pub fn exec_program(exec: &str) -> Option<String> {
+pub fn exec_program(exec: &str) -> Option<Box<str>> {
     let tokens = exec_tokens(exec);
     let mut iter = tokens.iter().map(|(_, token)| token.as_str());
     let mut token = iter.next()?;
@@ -300,7 +307,7 @@ pub fn exec_program(exec: &str) -> Option<String> {
             token = iter.next()?;
         }
     }
-    Some(token.to_owned())
+    Some(token.into())
 }
 
 /// Field codes used by an `Exec` value, deduplicated in order.

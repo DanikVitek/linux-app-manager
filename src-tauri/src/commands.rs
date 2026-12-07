@@ -33,13 +33,13 @@ where
     tauri::async_runtime::spawn_blocking(task)
         .await
         .map_err(|error| CommandError {
-            code: "runtime".to_owned(),
-            message: error.to_string(),
+            code: "runtime".into(),
+            message: error.to_string().into(),
         })?
         .map_err(Into::into)
 }
 
-fn context(app: &AppHandle) -> Result<(PathBuf, Option<String>), CommandError> {
+fn context(app: &AppHandle) -> Result<(PathBuf, Option<Box<str>>), CommandError> {
     let state = app.state::<AppState>();
     let install_root = state.install_root().map_err(CommandError::from)?;
     let locale = apps::effective_locale(&state.settings());
@@ -104,7 +104,7 @@ pub fn set_settings(
 
 /// The system locale, used when no override is configured.
 #[tauri::command]
-pub fn get_system_locale() -> String {
+pub fn get_system_locale() -> Box<str> {
     apps::system_locale()
 }
 
@@ -132,6 +132,6 @@ pub async fn pick_bundle_file(app: AppHandle) -> Result<Option<String>, CommandE
 
 /// Well-known installation locations, for display in settings.
 #[tauri::command]
-pub fn get_locations() -> Vec<(String, String)> {
+pub fn get_locations() -> Vec<(Box<str>, Box<str>)> {
     apps::locations()
 }

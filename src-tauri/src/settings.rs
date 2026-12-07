@@ -55,10 +55,10 @@ mod tests {
     #[test]
     fn settings_round_trip_through_toml() {
         let settings = Settings {
-            install_root: Some("/home/user/.local/opt".to_owned()),
+            install_root: Some("/home/user/.local/opt".into()),
             show_hidden: true,
             group_by_category: false,
-            locale: Some("uk-UA".to_owned()),
+            locale: Some("uk-UA".into()),
         };
         let text = toml::to_string_pretty(&settings).unwrap();
         let parsed: Settings = toml::from_str(&text).unwrap();

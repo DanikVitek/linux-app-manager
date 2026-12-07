@@ -27,9 +27,9 @@ const MAX_DOWNLOAD: u64 = 8 * 1024 * 1024 * 1024;
 /// A local, verified bundle ready for extraction.
 pub struct ResolvedSource {
     pub path: PathBuf,
-    pub sha256: String,
+    pub sha256: Box<str>,
     pub kind: BundleKind,
-    pub url: Option<String>,
+    pub url: Option<Box<str>>,
     pub size: u64,
 }
 
@@ -48,7 +48,7 @@ pub fn resolve(source: &InstallSource) -> Result<ResolvedSource, Error> {
             let kind = detect_kind(&path)?;
             Ok(ResolvedSource {
                 path,
-                sha256,
+                sha256: sha256.into(),
                 kind,
                 url: None,
                 size,
@@ -62,7 +62,7 @@ pub fn resolve(source: &InstallSource) -> Result<ResolvedSource, Error> {
             let size = std::fs::metadata(&path)?.len();
             Ok(ResolvedSource {
                 path,
-                sha256: expected,
+                sha256: expected.into(),
                 kind,
                 url: Some(url.clone()),
                 size,

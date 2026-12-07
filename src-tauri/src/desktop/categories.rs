@@ -36,16 +36,16 @@ pub fn main_for(category: &str) -> &'static str {
 }
 
 /// Main categories for a desktop entry, in the order they appear.
-pub fn main_categories(categories: &[String]) -> Vec<String> {
-    let mut result: Vec<String> = Vec::new();
+pub fn main_categories(categories: &[Box<str>]) -> Vec<Box<str>> {
+    let mut result: Vec<Box<str>> = Vec::new();
     for category in categories {
         let main = main_for(category);
-        if !result.iter().any(|existing| existing == main) {
-            result.push(main.to_owned());
+        if !result.iter().any(|existing| existing.as_ref() == main) {
+            result.push(main.into());
         }
     }
     if result.is_empty() {
-        result.push("Other".to_owned());
+        result.push("Other".into());
     }
     result
 }

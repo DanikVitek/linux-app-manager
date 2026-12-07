@@ -1,11 +1,16 @@
 //! Main application shell: navigation, application list and details panel.
 
 use std::collections::BTreeMap;
+use std::collections::btree_set::BTreeSet;
 
 use api_types::{
     AppInfo,
     AppSource,
     Settings,
+};
+use leptos::either::{
+    Either,
+    either,
 };
 use leptos::prelude::*;
 use leptos::task::spawn_local;
@@ -32,22 +37,22 @@ enum Section {
 
 #[component]
 pub fn App() -> impl IntoView {
-    let (apps, set_apps) = signal(Vec::<AppInfo>::new());
-    let (settings, set_settings) = signal(Settings::default());
-    let (locale, set_locale) = signal(Locale::EnUs);
+    let apps = RwSignal::new(Vec::<AppInfo>::new());
+    let settings = RwSignal::new(Settings::default());
+    let locale = RwSignal::new(Locale::EnUs);
     let (query, set_query) = signal(String::new());
     let (section, set_section) = signal(Section::Installed);
     let (selected, set_selected) = signal(Option::<AppInfo>::None);
     let (category_filter, set_category_filter) = signal(Option::<String>::None);
     let (locations, set_locations) = signal(Vec::<(String, String)>::new());
     let install_open = RwSignal::new(false);
-    let (error, set_error) = signal(Option::<String>::None);
+    let error = RwSignal::new(Option::<String>::None);
 
     let reload_apps = move || {
         spawn_local(async move {
             match api::list_apps().await {
-                Ok(list) => set_apps.set(list),
-                Err(message) => set_error.set(Some(message)),
+                Ok(list) => apps.set(list),
+                Err(message) => error.set(Some(message)),
             }
         });
     };
@@ -57,16 +62,20 @@ pub fn App() -> impl IntoView {
             let system_locale = api::get_system_locale().await.ok();
             match api::get_settings().await {
                 Ok(stored) => {
-                    let tag = stored.locale.clone().or(system_locale).unwrap_or_default();
-                    set_locale.set(Locale::from_tag(&tag));
-                    set_settings.set(stored);
+                    let tag = stored
+                        .locale
+                        .clone()
+                        .or(system_locale.map(|s| s.into()))
+                        .unwrap_or_default();
+                    locale.set(Locale::from_tag(&tag));
+                    settings.set(stored);
                 }
-                Err(message) => set_error.set(Some(message)),
+                Err(message) => error.set(Some(message)),
             }
             reload_apps();
             match api::get_locations().await {
                 Ok(found) => set_locations.set(found),
-                Err(message) => set_error.set(Some(message)),
+                Err(message) => error.set(Some(message)),
             }
         });
     });
@@ -81,7 +90,11 @@ pub fn App() -> impl IntoView {
                 (!managed_only || app.managed)
                     && category
                         .as_ref()
-                        .is_none_or(|wanted| app.categories.iter().any(|found| found == wanted))
+                        .is_none_or(|wanted| {
+                            app.categories
+                                .iter()
+                                .any(|found| found.as_ref() == wanted.as_str())
+                        })
                     && (query.is_empty()
                         || app.name.to_lowercase().contains(&query)
                         || app.id.to_lowercase().contains(&query)
@@ -98,30 +111,30 @@ pub fn App() -> impl IntoView {
     });
 
     let grouped = Memo::new(move |_| {
-        let mut groups: BTreeMap<String, Vec<AppInfo>> = BTreeMap::new();
+        let mut groups: BTreeMap<Box<str>, Vec<AppInfo>> = BTreeMap::new();
         if settings.get().group_by_category {
             for app in filtered.get() {
                 let category = app
                     .categories
                     .first()
                     .cloned()
-                    .unwrap_or_else(|| "Other".to_owned());
+                    .unwrap_or_else(|| "Other".into());
                 groups.entry(category).or_default().push(app);
             }
         } else {
-            groups.insert(String::new(), filtered.get());
+            groups.insert("".into(), filtered.get());
         }
         groups
     });
 
     let category_options = Memo::new(move |_| {
-        let mut found: BTreeMap<String, ()> = BTreeMap::new();
+        let mut found = BTreeSet::new();
         for app in apps.get() {
             for category in app.categories {
-                found.insert(category, ());
+                found.insert(category);
             }
         }
-        found.into_keys().collect::<Vec<_>>()
+        found
     });
 
     let nav_button = move |target: Section, key: &'static str| {
@@ -174,18 +187,19 @@ pub fn App() -> impl IntoView {
                                     .get()
                                     .into_iter()
                                     .map(|category| {
-                                        let for_class = category.clone();
                                         let for_click = category.clone();
                                         let for_label = category.clone();
                                         view! {
                                             <button
                                                 class="chip"
                                                 class:active=move || {
-                                                    category_filter.get().as_deref()
-                                                        == Some(for_class.as_str())
+                                                    category_filter
+                                                        .get()
+                                                        .as_deref()
+                                                        .is_some_and(|it| it == category.as_ref())
                                                 }
                                                 on:click=move |_| {
-                                                    set_category_filter.set(Some(for_click.clone()))
+                                                    set_category_filter.set(Some(for_click.clone().into()))
                                                 }
                                             >
                                                 {move || {
@@ -215,7 +229,9 @@ pub fn App() -> impl IntoView {
                                         type="search"
                                         placeholder=move || t(locale.get(), "search.placeholder")
                                         prop:value=move || query.get()
-                                        on:input=move |event| set_query.set(event_target_value(&event))
+                                        on:input=move |event| {
+                                            set_query.set(event_target_value(&event))
+                                        }
                                     />
                                     <button on:click=move |_| reload_apps()>
                                         {move || t(locale.get(), "common.refresh")}
@@ -225,43 +241,37 @@ pub fn App() -> impl IntoView {
                     }}
                 </header>
 
-                {move || match section.get() {
-                    Section::Settings => {
-                        view! {
+                {move || {
+                    either!(
+                        section.get(),
+                        Section::Settings => view! {
                             <SettingsPanel
                                 locale=locale
-                                set_locale=set_locale
                                 settings=settings
-                                set_settings=set_settings
                                 locations=locations
-                                set_error=set_error
+                                set_error=error.write_only()
                             />
-                        }
-                            .into_any()
-                    }
-                    Section::System => {
-                        view! { <SystemPackages locale=locale set_error=set_error /> }.into_any()
-                    }
-                    _ => {
-                        view! {
+                        },
+                        Section::System => view! {
+                            <SystemPackages locale=locale.read_only() set_error=error.write_only() />
+                        },
+                        _ => view! {
                             <div class="app-groups">
                                 {move || {
                                     let current_locale = locale.get();
                                     let groups = grouped.get();
                                     if groups.is_empty() {
-                                        return view! {
+                                        return Either::Left(view! {
                                             <p class="empty">{t(current_locale, "list.empty")}</p>
-                                        }
-                                            .into_any();
+                                        });
                                     }
-                                    groups
+                                    let either_right = groups
                                         .into_iter()
                                         .map(|(category, items)| {
                                             let label = if category.is_empty() {
-                                                String::new()
+                                                ""
                                             } else {
                                                 t(current_locale, &format!("category.{category}"))
-                                                    .to_owned()
                                             };
                                             let show_header = !label.is_empty();
                                             view! {
@@ -269,34 +279,39 @@ pub fn App() -> impl IntoView {
                                                     {show_header
                                                         .then(|| {
                                                             view! { <h2 class="group-title">{label}</h2> }
-                                                        })}
-                                                    <div class="app-list">
+                                                        })} <div class="app-list">
                                                         <For
                                                             each=move || items.clone()
                                                             key=|app| app.id.clone()
                                                             let:app
                                                         >
-                                                            {app_row(app, set_selected, locale)}
+                                                            <AppRow app=app set_selected=set_selected locale=locale.read_only() />
                                                         </For>
                                                     </div>
                                                 </section>
                                             }
-                                                .into_any()
                                         })
-                                        .collect_view()
-                                        .into_any()
+                                        .collect_view();
+                                    Either::Right(either_right)
                                 }}
                             </div>
-                        }
-                            .into_any()
-                    }
+                        },
+                    )
                 }}
 
                 {move || {
                     selected
                         .get()
                         .map(|app| {
-                            details_panel(app, locale, set_selected, set_apps, set_error)
+                            view! {
+                                <DetailsPanel
+                                    app=app
+                                    locale=locale.read_only()
+                                    set_selected=set_selected
+                                    set_apps=apps.write_only()
+                                    set_error=error.write_only()
+                                />
+                            }
                         })
                 }}
             </main>
@@ -308,7 +323,7 @@ pub fn App() -> impl IntoView {
                         view! {
                             <div class="toast error">
                                 <span>{message}</span>
-                                <button on:click=move |_| set_error.set(None)>"×"</button>
+                                <button on:click=move |_| error.set(None)>"×"</button>
                             </div>
                         }
                     })
@@ -316,20 +331,20 @@ pub fn App() -> impl IntoView {
 
             <InstallDialog
                 open=install_open
-                locale=locale
-                set_apps=set_apps
-                set_error=set_error
+                locale=locale.read_only()
+                set_apps=apps.write_only()
+                set_error=error.write_only()
             />
         </div>
     }
 }
 
-fn app_row(
+#[component]
+fn AppRow(
     app: AppInfo,
     set_selected: WriteSignal<Option<AppInfo>>,
     locale: ReadSignal<Locale>,
 ) -> impl IntoView {
-    let click_app = app.clone();
     let name = app.name.clone();
     let subtitle = app
         .comment
@@ -342,18 +357,16 @@ fn app_row(
     let initials = format::initials(&name);
 
     view! {
-        <button class="app-row" on:click=move |_| set_selected.set(Some(click_app.clone()))>
+        <button class="app-row" on:click=move |_| set_selected.set(Some(app.clone()))>
             <span class="app-icon">
                 {match icon {
-                    Some(source) => view! { <img src=source alt="" /> }.into_any(),
-                    None => {
-                        view! { <span class="icon-placeholder">{initials}</span> }.into_any()
-                    }
+                    Some(source) => view! { <img src=source.to_string() alt="" /> }.into_any(),
+                    None => view! { <span class="icon-placeholder">{initials}</span> }.into_any(),
                 }}
             </span>
             <span class="app-text">
-                <span class="app-name">{name}</span>
-                <span class="app-sub">{subtitle}</span>
+                <span class="app-name">{name.to_string()}</span>
+                <span class="app-sub">{subtitle.to_string()}</span>
             </span>
             <span class="app-badges">
                 {managed
@@ -362,13 +375,14 @@ fn app_row(
                             <span class="badge">{move || t(locale.get(), "details.managed")}</span>
                         }
                     })}
-                {version.map(|version| view! { <span class="badge muted">{version}</span> })}
+                {version.map(|version| view! { <span class="badge muted">{version.to_string()}</span> })}
             </span>
         </button>
     }
 }
 
-fn details_panel(
+#[component]
+fn DetailsPanel(
     app: AppInfo,
     locale: ReadSignal<Locale>,
     set_selected: WriteSignal<Option<AppInfo>>,
@@ -380,9 +394,18 @@ fn details_panel(
     let comment = app.comment.clone();
     let icon = app.icon.clone();
     let source = app.source;
-    let version = app.version.clone().unwrap_or_else(|| "–".to_owned());
-    let executable = app.executable.clone().unwrap_or_else(|| "–".to_owned());
-    let desktop_file = app.desktop_file.clone().unwrap_or_else(|| "–".to_owned());
+    let version = app
+        .version
+        .clone()
+        .unwrap_or_else(|| "–".into());
+    let executable = app
+        .executable
+        .clone()
+        .unwrap_or_else(|| "–".into());
+    let desktop_file = app
+        .desktop_file
+        .clone()
+        .unwrap_or_else(|| "–".into());
     let categories = app.categories.join(", ");
     let mime_types = app.mime_types.clone();
     let managed = app.managed;
@@ -392,25 +415,25 @@ fn details_panel(
         <aside class="details">
             <header class="details-header">
                 <div class="details-title">
-                    {icon.map(|source| view! { <img src=source alt="" /> })}
-                    <h2>{name}</h2>
+                    {icon
+                        .map(|source| view! { <img src=source.to_string() alt="" /> })} <h2>{name.to_string()}</h2>
                 </div>
                 <button class="icon-button" on:click=move |_| set_selected.set(None)>
                     "×"
                 </button>
             </header>
 
-            {comment.map(|comment| view! { <p class="muted">{comment}</p> })}
+            {comment.map(|comment| view! { <p class="muted">{comment.to_string()}</p> })}
 
             <dl class="meta">
                 <dt>{move || t(locale.get(), "details.source")}</dt>
                 <dd>{move || t(locale.get(), source_key(source))}</dd>
                 <dt>{move || t(locale.get(), "details.version")}</dt>
-                <dd>{version}</dd>
+                <dd>{version.to_string()}</dd>
                 <dt>{move || t(locale.get(), "details.executable")}</dt>
-                <dd class="mono">{executable}</dd>
+                <dd class="mono">{executable.to_string()}</dd>
                 <dt>{move || t(locale.get(), "details.desktopFile")}</dt>
-                <dd class="mono">{desktop_file}</dd>
+                <dd class="mono">{desktop_file.to_string()}</dd>
                 <dt>{move || t(locale.get(), "details.categories")}</dt>
                 <dd>{categories}</dd>
             </dl>
@@ -418,9 +441,7 @@ fn details_panel(
             <div class="mime-list">
                 <h3>{move || t(locale.get(), "details.mime")}</h3>
                 {if mime_types.is_empty() {
-                    view! {
-                        <p class="muted">{move || t(locale.get(), "details.noMime")}</p>
-                    }
+                    view! { <p class="muted">{move || t(locale.get(), "details.noMime")}</p> }
                         .into_any()
                 } else {
                     mime_types
@@ -430,7 +451,7 @@ fn details_panel(
                             let handler_mime = mime.clone();
                             view! {
                                 <div class="mime-row">
-                                    <span class="mono">{mime}</span>
+                                    <span class="mono">{mime.to_string()}</span>
                                     <button on:click=move |_| {
                                         let id = handler_id.clone();
                                         let mime = handler_mime.clone();

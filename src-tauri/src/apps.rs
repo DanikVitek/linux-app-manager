@@ -27,8 +27,11 @@ use crate::{
 };
 
 /// Effective locale used for localized names.
-pub fn effective_locale(settings: &Settings) -> Option<String> {
-    settings.locale.clone().or_else(sys_locale::get_locale)
+pub fn effective_locale(settings: &Settings) -> Option<Box<str>> {
+    settings
+        .locale
+        .clone()
+        .or_else(|| sys_locale::get_locale().map(|s| s.into()))
 }
 
 /// All applications visible to the user: desktop entries plus managed installs.
@@ -40,16 +43,16 @@ pub fn list(app: &AppHandle) -> Result<Vec<AppInfo>, Error> {
     let manifests = registry::list(&install_root);
     let by_id: HashMap<&str, &registry::Manifest> = manifests
         .iter()
-        .map(|manifest| (manifest.id.as_str(), manifest))
+        .map(|manifest| (&*manifest.id, manifest))
         .collect();
 
     let entries = desktop::scan(locale.as_deref(), settings.show_hidden);
-    let mut seen: HashSet<String> = HashSet::new();
+    let mut seen: HashSet<Box<str>> = HashSet::new();
     let mut apps: Vec<AppInfo> = Vec::with_capacity(entries.len() + manifests.len());
 
     for entry in entries {
         seen.insert(entry.id.clone());
-        let manifest = by_id.get(entry.id.as_str()).copied();
+        let manifest = by_id.get(entry.id.as_ref()).copied();
         let source = match manifest.map(|manifest| manifest.source) {
             Some(registry::ManifestSource::AppImage) => AppSource::ManagedAppImage,
             Some(registry::ManifestSource::Archive) => AppSource::ManagedArchive,
@@ -77,7 +80,7 @@ pub fn list(app: &AppHandle) -> Result<Vec<AppInfo>, Error> {
                 .as_deref()
                 .and_then(crate::desktop::entry::exec_program),
             mime_types: entry.mime_types,
-            desktop_file: Some(entry.path.display().to_string()),
+            desktop_file: Some(entry.path.display().to_string().into()),
             managed: manifest.is_some(),
         });
     }
@@ -90,7 +93,7 @@ pub fn list(app: &AppHandle) -> Result<Vec<AppInfo>, Error> {
         let icon = manifest
             .icon_files
             .first()
-            .and_then(|path| icons::data_url(path));
+            .and_then(|path| icons::data_url(path).map(|s| s.into()));
         apps.push(AppInfo {
             id: manifest.id.clone(),
             name: manifest.name.clone(),
@@ -103,9 +106,11 @@ pub fn list(app: &AppHandle) -> Result<Vec<AppInfo>, Error> {
                 registry::ManifestSource::Archive => AppSource::ManagedArchive,
             },
             version: manifest.version.clone(),
-            executable: Some(manifest.executable.display().to_string()),
+            executable: Some(manifest.executable.display().to_string().into()),
             mime_types: manifest.mime_types.clone(),
-            desktop_file: Some(manifest.desktop_file.display().to_string()),
+            desktop_file: Some(
+                manifest.desktop_file.display().to_string().into(),
+            ),
             managed: true,
         });
     }
@@ -114,13 +119,13 @@ pub fn list(app: &AppHandle) -> Result<Vec<AppInfo>, Error> {
     Ok(apps)
 }
 
-fn cached_icon(state: &AppState, name: &str) -> Option<String> {
+fn cached_icon(state: &AppState, name: &str) -> Option<Box<str>> {
     if let Some(cached) = state.cached_icon(name) {
         return cached;
     }
     let data = icons::resolve_icon(name).and_then(|path| icons::data_url(&path));
-    state.cache_icon(name.to_owned(), data.clone());
-    data
+    state.cache_icon(name, data.as_deref());
+    data.map(|s| s.into())
 }
 
 /// Remove a managed application.
@@ -149,24 +154,26 @@ pub fn set_default_handler(id: &str, mime: &str) -> Result<(), Error> {
 }
 
 /// The system locale, e.g. `uk-UA`.
-pub fn system_locale() -> String {
-    sys_locale::get_locale().unwrap_or_else(|| "en-US".to_owned())
+pub fn system_locale() -> Box<str> {
+    sys_locale::get_locale()
+        .map(|s| s.into())
+        .unwrap_or_else(|| "en-US".into())
 }
 
 /// Paths used by the UI to explain where things are installed.
-pub fn locations() -> Vec<(String, String)> {
+pub fn locations() -> Vec<(Box<str>, Box<str>)> {
     vec![
         (
-            "applications".to_owned(),
-            paths::applications_dir().display().to_string(),
+            "applications".into(),
+            paths::applications_dir().display().to_string().into(),
         ),
         (
-            "binaries".to_owned(),
-            paths::bin_dir().display().to_string(),
+            "binaries".into(),
+            paths::bin_dir().display().to_string().into(),
         ),
         (
-            "icons".to_owned(),
-            paths::hicolor_dir().display().to_string(),
+            "icons".into(),
+            paths::hicolor_dir().display().to_string().into(),
         ),
     ]
 }

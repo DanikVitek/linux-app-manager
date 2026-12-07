@@ -25,18 +25,21 @@ pub enum ManifestSource {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Manifest {
-    pub id: String,
-    pub name: String,
-    pub version: Option<String>,
+    pub id: Box<str>,
+    pub name: Box<str>,
+    pub version: Option<Box<str>>,
     pub source: ManifestSource,
-    pub source_sha256: String,
-    pub source_url: Option<String>,
+    pub source_sha256: Box<str>,
+    pub source_url: Option<Box<str>>,
     pub payload_dir: PathBuf,
     pub executable: PathBuf,
     pub bin_link: PathBuf,
     pub desktop_file: PathBuf,
     pub icon_files: Vec<PathBuf>,
-    pub mime_types: Vec<String>,
+    /// Icon basename used in the desktop entry, if any.
+    #[serde(default)]
+    pub icon_name: Option<Box<str>>,
+    pub mime_types: Vec<Box<str>>,
 }
 
 impl Manifest {
@@ -77,7 +80,7 @@ pub fn list(install_root: &Path) -> Vec<Manifest> {
 pub fn find(install_root: &Path, id: &str) -> Option<Manifest> {
     Manifest::read(&install_root.join(id))
         .ok()
-        .filter(|manifest| manifest.id == id)
+        .filter(|manifest| manifest.id.as_ref() == id)
 }
 
 /// Remove every artifact recorded in a manifest.

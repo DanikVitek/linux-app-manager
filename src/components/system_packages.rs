@@ -60,17 +60,17 @@ pub fn SystemPackages(
                 <For each=move || packages.get() key=|package| (package.manager.clone(), package.name.clone()) let:package>
                     <article class="package-row">
                         <div class="package-head">
-                            <strong>{package.name.clone()}</strong>
-                            <span class="badge muted">{package.manager.clone()}</span>
+                            <strong>{package.name.clone().to_string()}</strong>
+                            <span class="badge muted">{package.manager.clone().to_string()}</span>
                             {package
                                 .version
                                 .clone()
-                                .map(|version| view! { <span class="muted">{version}</span> })}
+                                .map(|version| view! { <span class="muted">{version.to_string()}</span> })}
                         </div>
                         {package
                             .summary
                             .clone()
-                            .map(|summary| view! { <p class="muted">{summary}</p> })}
+                            .map(|summary| view! { <p class="muted">{summary.to_string()}</p> })}
                     </article>
                 </For>
             </div>

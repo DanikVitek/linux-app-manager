@@ -62,8 +62,8 @@ impl Error {
 impl From<Error> for CommandError {
     fn from(error: Error) -> Self {
         Self {
-            code: error.code().to_owned(),
-            message: error.to_string(),
+            code: error.code().into(),
+            message: error.to_string().into(),
         }
     }
 }

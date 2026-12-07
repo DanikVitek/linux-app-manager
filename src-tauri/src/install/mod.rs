@@ -46,24 +46,21 @@ struct Staging {
 /// Everything learned about a bundle before installing it.
 struct Analysis {
     kind: BundleKind,
-    name: String,
-    name_overridden: bool,
-    generic_name: Option<String>,
-    comment: Option<String>,
-    version: Option<String>,
-    categories: Vec<String>,
-    mime_types: Vec<String>,
+    name: Box<str>,
+    generic_name: Option<Box<str>>,
+    comment: Option<Box<str>>,
+    version: Option<Box<str>>,
+    categories: Vec<Box<str>>,
+    mime_types: Vec<Box<str>>,
     terminal: bool,
-    startup_wm_class: Option<String>,
-    desktop_icon: Option<String>,
-    desktop_exec: Option<String>,
+    startup_wm_class: Option<Box<str>>,
     desktop_path: Option<PathBuf>,
     desktop: Option<DesktopFile>,
     icon_path: Option<PathBuf>,
-    executable: Option<String>,
-    candidates: Vec<String>,
+    executable: Option<Box<str>>,
+    candidates: Vec<Box<str>>,
     payload_size: u64,
-    warnings: Vec<String>,
+    warnings: Vec<Box<str>>,
 }
 
 struct Prepared {
@@ -86,14 +83,16 @@ pub fn inspect(
     let Prepared {
         resolved, analysis, ..
     } = prepare(&request, locale)?;
-    let app_id = unique_id(
-        &util::slugify(&analysis.name),
-        install_root,
-        &resolved.sha256,
-    );
-    let icon = analysis.icon_path.as_deref().and_then(icons::data_url);
+    let slug = util::slugify(&analysis.name);
+    let app_id = unique_id(&slug, install_root, &resolved.sha256);
+    let icon = analysis
+        .icon_path
+        .as_deref()
+        .and_then(|path| icons::data_url(path).map(|s| s.into()));
+    let suggested_update_target =
+        suggest_update_target(install_root, &analysis.name, &slug);
     Ok(InstallPreview {
-        app_id,
+        app_id: app_id.into(),
         kind: analysis.kind,
         name: analysis.name,
         version: analysis.version,
@@ -103,14 +102,40 @@ pub fn inspect(
         mime_types: analysis.mime_types,
         executable: analysis.executable,
         executable_candidates: analysis.candidates,
-        desktop_file: analysis.desktop_path.map(|path| path.display().to_string()),
+        desktop_file: analysis
+            .desktop_path
+            .map(|path| path.display().to_string().into()),
         warnings: analysis.warnings,
         payload_size: analysis.payload_size,
-        source_sha256: resolved.sha256,
+        source_sha256: resolved.sha256.clone(),
+        suggested_update_target,
     })
 }
 
+/// Find an installed application that looks like an update of this bundle.
+fn suggest_update_target(
+    install_root: &Path,
+    name: &str,
+    slug: &str,
+) -> Option<Box<str>> {
+    let name_lower = name.to_lowercase();
+    for manifest in crate::registry::list(install_root) {
+        if manifest.id.as_ref() == slug
+            || util::slugify(&manifest.name) == slug
+            || manifest.name.to_lowercase() == name_lower
+        {
+            return Some(manifest.id.clone());
+        }
+    }
+    None
+}
+
 /// Install a bundle and return the resulting application entry.
+///
+/// When `request.options.update_target` names an existing managed
+/// application, that application is replaced in place: its payload
+/// directory, executable symlink, desktop entry and icon are reused or
+/// overwritten. Otherwise a new application is installed under a fresh id.
 pub fn install(
     install_root: &Path,
     locale: Option<&str>,
@@ -121,15 +146,26 @@ pub fn install(
         staging,
         analysis,
     } = prepare(&request, locale)?;
-    let id = unique_id(
-        &util::slugify(&analysis.name),
-        install_root,
-        &resolved.sha256,
-    );
+    let options = &request.options;
+
+    let id = options
+        .update_target
+        .as_deref()
+        .filter(|target| !target.is_empty())
+        .map(str::to_owned)
+        .unwrap_or_else(|| {
+            unique_id(
+                &util::slugify(&analysis.name),
+                install_root,
+                &resolved.sha256,
+            )
+        });
+
     let payload_dir = install_root.join(&id);
-    if payload_dir.exists() {
+    let is_update = crate::registry::find(install_root, &id).is_some();
+    if !is_update && payload_dir.exists() {
         return Err(Error::msg(format!(
-            "already installed: {}",
+            "application is already installed: {}",
             payload_dir.display()
         )));
     }
@@ -137,56 +173,125 @@ pub fn install(
 
     let mut created: Vec<PathBuf> = vec![payload_dir.clone()];
     let result = (|| -> Result<AppInfo, Error> {
+        let old = is_update
+            .then(|| crate::registry::find(install_root, &id))
+            .flatten();
+
+        // Final properties: manual overrides > detected bundle values > old manifest.
+        let name = options
+            .name
+            .clone()
+            .or_else(|| Some(analysis.name.clone()))
+            .or_else(|| old.as_ref().map(|manifest| manifest.name.clone()))
+            .unwrap_or_default();
+        let version = options
+            .version
+            .clone()
+            .or(analysis.version.clone())
+            .or_else(|| old.as_ref().and_then(|manifest| manifest.version.clone()));
+        let generic_name = options
+            .generic_name
+            .clone()
+            .or(analysis.generic_name.clone());
+        let comment = options.comment.clone().or(analysis.comment.clone());
+        let categories = if options.categories.is_empty() {
+            analysis.categories.clone()
+        } else {
+            options.categories.clone()
+        };
+        let mime_types = if options.mime_types.is_empty() {
+            analysis.mime_types.clone()
+        } else {
+            options.mime_types.clone()
+        };
+        let terminal = options.terminal.unwrap_or(analysis.terminal);
+        let startup_wm_class = options
+            .startup_wm_class
+            .clone()
+            .or(analysis.startup_wm_class.clone());
+        let _ = options
+            .executable
+            .clone()
+            .or(analysis.executable.clone())
+            .ok_or_else(|| {
+                Error::InvalidBundle("no executable selected".to_owned())
+            })?;
+
+        // Icon: manual icon file > bundled icon > previous version's icon.
+        let (icon_files, icon_name) = if let Some(icon_path) = &options.icon_path {
+            install_manual_icon(Path::new(icon_path.as_ref()), &id, options.icon_name.as_deref())?
+        } else if let Some(bundled) = analysis.icon_path.as_deref() {
+            install_icon(Some(bundled), &id)?
+        } else if let Some(old_manifest) = &old {
+            (
+                old_manifest.icon_files.clone(),
+                old_manifest.icon_name.clone(),
+            )
+        } else {
+            (Vec::new(), None)
+        };
+
         let (executable, bin_link) = match resolved.kind {
             BundleKind::AppImage => install_appimage(&resolved, &id, &payload_dir)?,
             _ => install_archive(&staging, &analysis, &id, &payload_dir)?,
         };
         created.push(bin_link.clone());
 
-        let (icon_files, installed_icon) = install_icon(analysis.icon_path.as_deref(), &id)?;
-        created.extend(icon_files.iter().cloned());
-        let icon_name = installed_icon.or_else(|| analysis.desktop_icon.clone());
-
-        let desktop_file =
-            write_desktop(&analysis, &id, &bin_link, icon_name.as_deref(), &executable)?;
+        let desktop_file = write_desktop(
+            &id,
+            &name,
+            comment.as_deref(),
+            &bin_link,
+            icon_name.as_deref(),
+            terminal,
+            &categories,
+            &mime_types,
+            startup_wm_class.as_deref(),
+            analysis.desktop.as_ref(),
+            &executable,
+        )?;
         created.push(desktop_file.clone());
 
         let source = match resolved.kind {
             BundleKind::AppImage => ManifestSource::AppImage,
             _ => ManifestSource::Archive,
         };
+        let icon = icon_name.as_deref().and_then(resolve_icon_data);
         let manifest = Manifest {
-            id: id.clone(),
-            name: analysis.name.clone(),
-            version: analysis.version.clone(),
+            id: id.clone().into(),
+            name: name.clone(),
+            version: version.clone(),
             source,
             source_sha256: resolved.sha256.clone(),
             source_url: resolved.url.clone(),
             payload_dir: payload_dir.clone(),
             executable: executable.clone(),
-            bin_link: bin_link.clone(),
+            bin_link,
             desktop_file: desktop_file.clone(),
-            icon_files: icon_files.clone(),
-            mime_types: analysis.mime_types.clone(),
+            icon_files,
+            icon_name,
+            mime_types: mime_types.clone(),
         };
         manifest.write()?;
         crate::registry::update_desktop_database(&paths::applications_dir());
 
         Ok(AppInfo {
-            id,
-            name: analysis.name.clone(),
-            generic_name: analysis.generic_name.clone(),
-            comment: analysis.comment.clone(),
-            icon: icon_name.as_deref().and_then(resolve_icon_data),
-            categories: categories::main_categories(&analysis.categories),
+            id: id.clone().into(),
+            name,
+            generic_name,
+            comment,
+            icon,
+            categories: categories::main_categories(&categories),
             source: match resolved.kind {
                 BundleKind::AppImage => AppSource::ManagedAppImage,
                 _ => AppSource::ManagedArchive,
             },
-            version: analysis.version.clone(),
-            executable: Some(executable.display().to_string()),
-            mime_types: analysis.mime_types.clone(),
-            desktop_file: Some(desktop_file.display().to_string()),
+            version,
+            executable: Some(executable.display().to_string().into()),
+            mime_types,
+            desktop_file: Some(
+                desktop_file.display().to_string().into(),
+            ),
             managed: true,
         })
     })();
@@ -205,8 +310,40 @@ pub fn install(
     result
 }
 
-fn resolve_icon_data(name: &str) -> Option<String> {
-    icons::resolve_icon(name).and_then(|path| icons::data_url(&path))
+fn resolve_icon_data(name: &str) -> Option<Box<str>> {
+    icons::resolve_icon(name)
+        .and_then(|path| icons::data_url(&path))
+        .map(|s| s.into())
+}
+
+/// Copy a user-provided icon file into the hicolor theme.
+///
+/// Copied as-is; only the image type is sanity-checked (PNG, SVG, JPEG).
+fn install_manual_icon(
+    path: &Path,
+    id: &str,
+    icon_name: Option<&str>,
+) -> Result<(Vec<PathBuf>, Option<Box<str>>), Error> {
+    let Some(extension) = image_extension(path) else {
+        return Ok((Vec::new(), None));
+    };
+    let basename = icon_name.unwrap_or(id);
+    let size_dir = if extension == "svg" {
+        "scalable".to_owned()
+    } else {
+        match imagesize::size(path) {
+            Ok(size) => nearest_icon_size(size.width.max(size.height)),
+            Err(_) => "256x256".to_owned(),
+        }
+    };
+    let directory = paths::hicolor_dir().join(size_dir).join("apps");
+    paths::ensure_dir(&directory)?;
+    let destination = directory.join(format!("{basename}.{extension}"));
+    std::fs::copy(path, &destination)?;
+    Ok((
+        vec![destination],
+        Some(basename.into()),
+    ))
 }
 
 fn prepare(request: &InstallRequest, locale: Option<&str>) -> Result<Prepared, Error> {
@@ -221,7 +358,7 @@ fn prepare(request: &InstallRequest, locale: Option<&str>) -> Result<Prepared, E
 }
 
 fn prepare_staging(resolved: &ResolvedSource) -> Result<Staging, Error> {
-    let directory = paths::cache_dir().join("staging").join(&resolved.sha256);
+    let directory = paths::cache_dir().join("staging").join(resolved.sha256.as_ref());
     let work = directory.join("work");
     if !directory.join(".complete").exists() {
         if directory.exists() {
@@ -261,7 +398,7 @@ fn analyze(
     let (desktop_path, desktop) = match find_desktop(root) {
         Some(found) => (Some(found.0), Some(found.1)),
         None => {
-            warnings.push("no .desktop file found in the bundle".to_owned());
+            warnings.push("no .desktop file found in the bundle".into());
             (None, None)
         }
     };
@@ -270,12 +407,11 @@ fn analyze(
         .as_ref()
         .and_then(|file| entry::localized(file, "Desktop Entry", "Name", locale));
     let source_name = util::name_from_file_name(&util::file_name(&resolved.path));
-    let name_overridden = options.name.is_some();
     let name = options.name.clone().or(desktop_name).unwrap_or_else(|| {
         if source_name.is_empty() {
-            "Application".to_owned()
+            "Application".into()
         } else {
-            source_name.clone()
+            source_name.clone().into()
         }
     });
 
@@ -293,33 +429,36 @@ fn analyze(
         .as_ref()
         .map(|file| entry::list_value(file.get("Desktop Entry", "MimeType")))
         .unwrap_or_default();
-    let desktop_icon = desktop
+    let desktop_icon: Option<Box<str>> = desktop
         .as_ref()
-        .and_then(|file| file.get("Desktop Entry", "Icon").map(str::to_owned));
-    let desktop_exec = desktop
+        .and_then(|file| file.get("Desktop Entry", "Icon").map(|s| s.into()));
+    let desktop_exec: Option<Box<str>> = desktop
         .as_ref()
-        .and_then(|file| file.get("Desktop Entry", "Exec").map(str::to_owned));
+        .and_then(|file| file.get("Desktop Entry", "Exec").map(|s| s.into()));
     let terminal = desktop
         .as_ref()
         .and_then(|file| file.get("Desktop Entry", "Terminal"))
         .is_some_and(|value| value.eq_ignore_ascii_case("true"));
     let startup_wm_class = desktop.as_ref().and_then(|file| {
         file.get("Desktop Entry", "StartupWMClass")
-            .map(str::to_owned)
+            .map(|s| s.into())
     });
     let desktop_version = desktop.as_ref().and_then(|file| {
         file.get("Desktop Entry", "X-AppImage-Version")
             .or_else(|| file.get("Desktop Entry", "X-Flatpak-Version"))
             .or_else(|| file.get("Desktop Entry", "X-Version"))
-            .map(str::to_owned)
+            .map(|s| s.into())
     });
     let version = desktop_version
-        .or_else(|| util::guess_version(&name))
-        .or_else(|| util::guess_version(&util::file_name(&resolved.path)));
+        .or_else(|| util::guess_version(&name).map(|s| s.into()))
+        .or_else(|| {
+            util::guess_version(&util::file_name(&resolved.path))
+                .map(|s| s.into())
+        });
 
     let icon_path = find_bundle_icon(root, desktop_icon.as_deref(), &name);
     if icon_path.is_none() {
-        warnings.push("no icon found in the bundle".to_owned());
+        warnings.push("no icon found in the bundle".into());
     }
 
     let payload_size = match resolved.kind {
@@ -328,13 +467,17 @@ fn analyze(
     };
 
     let candidates = match resolved.kind {
-        BundleKind::AppImage => vec![util::file_name(&resolved.path)],
+        BundleKind::AppImage => {
+            vec![util::file_name(&resolved.path).into()]
+        }
         _ => executable_candidates(root, &name, desktop_exec.as_deref()),
     };
     let executable = options
         .executable
         .clone()
-        .filter(|candidate| candidates.contains(candidate) || root.join(candidate).is_file())
+        .filter(|candidate| {
+            candidates.contains(candidate) || root.join(candidate.as_ref()).is_file()
+        })
         .or_else(|| candidates.first().cloned());
     if executable.is_none() {
         return Err(Error::InvalidBundle(
@@ -342,17 +485,19 @@ fn analyze(
         ));
     }
     if candidates.len() > 1 {
-        warnings.push(format!(
-            "{} executables found; using {}",
-            candidates.len(),
-            executable.as_deref().unwrap_or_default()
-        ));
+        warnings.push(
+            format!(
+                "{} executables found; using {}",
+                candidates.len(),
+                executable.as_deref().unwrap_or_default()
+            )
+            .into(),
+        );
     }
 
     Ok(Analysis {
         kind: resolved.kind,
         name,
-        name_overridden,
         generic_name,
         comment,
         version,
@@ -360,8 +505,6 @@ fn analyze(
         mime_types,
         terminal,
         startup_wm_class,
-        desktop_icon,
-        desktop_exec,
         desktop_path,
         desktop,
         icon_path,
@@ -461,12 +604,12 @@ fn find_bundle_icon(root: &Path, desktop_icon: Option<&str>, name: &str) -> Opti
     scored.into_iter().next().map(|(_, path)| path)
 }
 
-fn executable_candidates(root: &Path, name: &str, desktop_exec: Option<&str>) -> Vec<String> {
+fn executable_candidates(root: &Path, name: &str, desktop_exec: Option<&str>) -> Vec<Box<str>> {
     use std::os::unix::fs::PermissionsExt as _;
 
     let slug = util::slugify(name);
     let exec_program = desktop_exec.and_then(entry::exec_program);
-    let mut scored: Vec<(i32, String)> = Vec::new();
+    let mut scored: Vec<(i32, Box<str>)> = Vec::new();
     for walked in WalkDir::new(root)
         .max_depth(8)
         .follow_links(false)
@@ -514,9 +657,9 @@ fn executable_candidates(root: &Path, name: &str, desktop_exec: Option<&str>) ->
             score += 5;
         }
         if let Some(program) = &exec_program
-            && (program == &relative
-                || program == &file_name
-                || program.ends_with(&format!("/{file_name}")))
+            && (program.as_ref() == relative
+                || program.as_ref() == file_name
+                || program.as_ref().ends_with(&format!("/{file_name}")))
         {
             score += 12;
         }
@@ -536,12 +679,12 @@ fn executable_candidates(root: &Path, name: &str, desktop_exec: Option<&str>) ->
         let depth = relative.matches('/').count() as i32;
         score -= depth;
         if score > 0 {
-            scored.push((score, relative));
+            scored.push((score, relative.into()));
         }
     }
     scored.sort_by(|left, right| right.0.cmp(&left.0).then(left.1.cmp(&right.1)));
-    let mut result: Vec<String> = Vec::new();
-    for (_, relative) in scored {
+    let mut result: Vec<Box<str>> = Vec::new();
+    for relative in scored.into_iter().map(|(_, r)| r) {
         if !result.contains(&relative) {
             result.push(relative);
         }
@@ -624,9 +767,11 @@ fn create_bin_link(id: &str, executable: &Path) -> Result<PathBuf, Error> {
     let bin_dir = paths::bin_dir();
     paths::ensure_dir(&bin_dir)?;
     let link = bin_dir.join(id);
-    if link.exists() || link.is_symlink() {
+    if link.is_symlink() {
+        let _ = std::fs::remove_file(&link);
+    } else if link.exists() {
         return Err(Error::msg(format!(
-            "binary already exists: {}",
+            "binary already exists and is not a symlink: {}",
             link.display()
         )));
     }
@@ -675,7 +820,7 @@ fn copy_tree(from: &Path, to: &Path) -> Result<(), Error> {
     Ok(())
 }
 
-fn install_icon(source: Option<&Path>, id: &str) -> Result<(Vec<PathBuf>, Option<String>), Error> {
+fn install_icon(source: Option<&Path>, id: &str) -> Result<(Vec<PathBuf>, Option<Box<str>>), Error> {
     let Some(source) = source else {
         return Ok((Vec::new(), None));
     };
@@ -694,7 +839,7 @@ fn install_icon(source: Option<&Path>, id: &str) -> Result<(Vec<PathBuf>, Option
     paths::ensure_dir(&directory)?;
     let destination = directory.join(format!("{id}.{extension}"));
     std::fs::copy(source, &destination)?;
-    Ok((vec![destination], Some(id.to_owned())))
+    Ok((vec![destination], Some(id.into())))
 }
 
 /// Determine an image type from its extension, falling back to magic bytes.
@@ -730,20 +875,25 @@ fn nearest_icon_size(pixels: usize) -> String {
 }
 
 fn write_desktop(
-    analysis: &Analysis,
     id: &str,
+    name: &str,
+    comment: Option<&str>,
     bin_link: &Path,
     icon_name: Option<&str>,
+    terminal: bool,
+    categories: &[Box<str>],
+    mime_types: &[Box<str>],
+    startup_wm_class: Option<&str>,
+    desktop: Option<&DesktopFile>,
     executable: &Path,
 ) -> Result<PathBuf, Error> {
-    let mut file = analysis.desktop.clone().unwrap_or_default();
+    let mut file = desktop.cloned().unwrap_or_default();
     let binary = bin_link.display().to_string();
-    let mut codes = analysis
-        .desktop_exec
-        .as_deref()
+    let mut codes = desktop
+        .and_then(|file| file.get("Desktop Entry", "Exec"))
         .map(entry::field_codes)
         .unwrap_or_default();
-    if codes.is_empty() && !analysis.mime_types.is_empty() {
+    if codes.is_empty() && !mime_types.is_empty() {
         codes.push("%U".to_owned());
     }
     let exec = if codes.is_empty() {
@@ -753,15 +903,13 @@ fn write_desktop(
     };
 
     file.set("Desktop Entry", "Type", "Application");
-    if analysis.name_overridden || file.get("Desktop Entry", "Name").is_none() {
-        file.set("Desktop Entry", "Name", &analysis.name);
-    }
+    file.set("Desktop Entry", "Name", name);
     file.set("Desktop Entry", "Exec", &exec);
     file.set("Desktop Entry", "TryExec", &binary);
     file.set(
         "Desktop Entry",
         "Terminal",
-        if analysis.terminal { "true" } else { "false" },
+        if terminal { "true" } else { "false" },
     );
     file.set("Desktop Entry", "X-LAM-Managed", "true");
     file.remove("Desktop Entry", "NoDisplay");
@@ -771,28 +919,50 @@ fn write_desktop(
     file.remove("Desktop Entry", "DBusActivatable");
     if let Some(icon) = icon_name {
         file.set("Desktop Entry", "Icon", icon);
+    } else {
+        file.remove("Desktop Entry", "Icon");
     }
-    if file.get("Desktop Entry", "Comment").is_none()
-        && let Some(comment) = &analysis.comment
-    {
+    if let Some(comment) = comment {
         file.set("Desktop Entry", "Comment", comment);
+    } else {
+        file.remove("Desktop Entry", "Comment");
     }
-    if !analysis.categories.is_empty() {
+    if !categories.is_empty() {
         file.set(
             "Desktop Entry",
             "Categories",
-            &format!("{};", analysis.categories.join(";")),
+            &format!(
+                "{};",
+                categories
+                    .iter()
+                    .map(|s| s.as_ref())
+                    .collect::<Vec<_>>()
+                    .join(";")
+            ),
         );
+    } else {
+        file.remove("Desktop Entry", "Categories");
     }
-    if !analysis.mime_types.is_empty() {
+    if !mime_types.is_empty() {
         file.set(
             "Desktop Entry",
             "MimeType",
-            &format!("{};", analysis.mime_types.join(";")),
+            &format!(
+                "{};",
+                mime_types
+                    .iter()
+                    .map(|s| s.as_ref())
+                    .collect::<Vec<_>>()
+                    .join(";")
+            ),
         );
+    } else {
+        file.remove("Desktop Entry", "MimeType");
     }
-    if let Some(class) = &analysis.startup_wm_class {
+    if let Some(class) = startup_wm_class {
         file.set("Desktop Entry", "StartupWMClass", class);
+    } else {
+        file.remove("Desktop Entry", "StartupWMClass");
     }
     if file.get("Desktop Entry", "Path").is_some()
         && let Some(parent) = executable.parent()
@@ -882,11 +1052,11 @@ mod tests {
             ],
             || {
                 let request = InstallRequest {
-                    source: InstallSource::File(archive.display().to_string()),
+                    source: InstallSource::File(archive.display().to_string().into()),
                     options: InstallOptions::default(),
                 };
                 let info = install(&install_root, None, request).unwrap();
-                assert_eq!(info.name, "My App");
+                assert_eq!(info.name.as_ref(), "My App");
                 assert!(info.managed);
 
                 let manifest = crate::registry::find(&install_root, &info.id).unwrap();
@@ -902,10 +1072,271 @@ mod tests {
                 assert!(desktop.contains("MimeType=x-scheme-handler/myapp;"));
 
                 crate::registry::remove(&manifest, &install_root).unwrap();
-                assert!(!install_root.join(&info.id).exists());
+                assert!(!install_root.join(info.id.as_ref()).exists());
                 assert!(!manifest.desktop_file.exists());
                 assert!(!manifest.bin_link.exists());
             },
         );
+    }
+
+    #[test]
+    fn update_replaces_existing_app_in_place() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path();
+        let home = root.join("home");
+        let data = home.join(".local/share");
+        let config = home.join(".config");
+        let cache = home.join(".cache");
+        std::fs::create_dir_all(&data).unwrap();
+        let archive = make_bundle(root);
+        let install_root = home.join(".local/opt");
+
+        let home = home.to_str().unwrap().to_owned();
+        let data = data.to_str().unwrap().to_owned();
+        let config = config.to_str().unwrap().to_owned();
+        let cache = cache.to_str().unwrap().to_owned();
+
+        temp_env::with_vars(
+            [
+                ("HOME", Some(home.as_str())),
+                ("XDG_DATA_HOME", Some(data.as_str())),
+                ("XDG_CONFIG_HOME", Some(config.as_str())),
+                ("XDG_CACHE_HOME", Some(cache.as_str())),
+            ],
+            || {
+                let request = InstallRequest {
+                    source: InstallSource::File(archive.display().to_string().into()),
+                    options: InstallOptions::default(),
+                };
+                let first = install(&install_root, None, request.clone()).unwrap();
+                let id = first.id.clone();
+
+                // Update in place with a manually overridden name.
+                let mut options = InstallOptions::default();
+                options.name = Some("Renamed App".into());
+                options.update_target = Some(id.clone());
+                let request = InstallRequest {
+                    source: InstallSource::File(archive.display().to_string().into()),
+                    options,
+                };
+                let second = install(&install_root, None, request).unwrap();
+                assert_eq!(second.id, id);
+                assert_eq!(second.name.as_ref(), "Renamed App");
+
+                let manifest = crate::registry::find(&install_root, &id).unwrap();
+                assert!(manifest.executable.is_file());
+                assert!(manifest.desktop_file.is_file());
+                assert!(manifest.bin_link.is_symlink());
+
+                let desktop = std::fs::read_to_string(&manifest.desktop_file).unwrap();
+                assert!(desktop.contains("Name=Renamed App"));
+                assert!(desktop.contains("X-LAM-Managed=true"));
+
+                // Payload was overwritten, not duplicated.
+                let payload_entries: Vec<_> = std::fs::read_dir(install_root.join(id.as_ref()))
+                    .unwrap()
+                    .filter_map(Result::ok)
+                    .collect();
+                assert!(payload_entries.iter().any(|entry| {
+                    entry.file_name().to_string_lossy() == "bin"
+                }));
+
+                crate::registry::remove(&manifest, &install_root).unwrap();
+                assert!(!install_root.join(id.as_ref()).exists());
+            },
+        );
+    }
+
+    #[test]
+    fn icon_falls_back_to_previous_version_on_update() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path();
+        let home = root.join("home");
+        let data = home.join(".local/share");
+        let config = home.join(".config");
+        let cache = home.join(".cache");
+        std::fs::create_dir_all(&data).unwrap();
+        let archive = make_bundle(root);
+        let install_root = home.join(".local/opt");
+
+        let home = home.to_str().unwrap().to_owned();
+        let data = data.to_str().unwrap().to_owned();
+        let config = config.to_str().unwrap().to_owned();
+        let cache = cache.to_str().unwrap().to_owned();
+
+        temp_env::with_vars(
+            [
+                ("HOME", Some(home.as_str())),
+                ("XDG_DATA_HOME", Some(data.as_str())),
+                ("XDG_CONFIG_HOME", Some(config.as_str())),
+                ("XDG_CACHE_HOME", Some(cache.as_str())),
+            ],
+            || {
+                let request = InstallRequest {
+                    source: InstallSource::File(archive.display().to_string().into()),
+                    options: InstallOptions::default(),
+                };
+                let first = install(&install_root, None, request).unwrap();
+                let id = first.id.clone();
+                let manifest = crate::registry::find(&install_root, &id).unwrap();
+                assert!(!manifest.icon_files.is_empty());
+                let icon_name = manifest.icon_name.clone().unwrap();
+
+                // Second bundle has no icon: the previous icon must be kept.
+                let plain = make_plain_bundle(root);
+                let mut options = InstallOptions::default();
+                options.update_target = Some(id.clone());
+                let request = InstallRequest {
+                    source: InstallSource::File(plain.display().to_string().into()),
+                    options,
+                };
+                let second = install(&install_root, None, request).unwrap();
+                assert_eq!(second.id, id);
+
+                let manifest = crate::registry::find(&install_root, &id).unwrap();
+                assert_eq!(manifest.icon_name.as_deref(), Some(icon_name.as_ref()));
+                for icon in &manifest.icon_files {
+                    assert!(icon.is_file());
+                }
+
+                let desktop = std::fs::read_to_string(&manifest.desktop_file).unwrap();
+                assert!(desktop.contains(&format!("Icon={icon_name}")));
+
+                crate::registry::remove(&manifest, &install_root).unwrap();
+                assert!(!install_root.join(id.as_ref()).exists());
+            },
+        );
+    }
+
+    #[test]
+    fn manual_icon_is_copied_as_is() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path();
+        let home = root.join("home");
+        let data = home.join(".local/share");
+        let config = home.join(".config");
+        let cache = home.join(".cache");
+        std::fs::create_dir_all(&data).unwrap();
+
+        let icon_path = root.join("brand.png");
+        std::fs::write(&icon_path, b"\x89PNG\r\n\x1a\nfake").unwrap();
+        let archive = make_bundle(root);
+        let install_root = home.join(".local/opt");
+
+        let home = home.to_str().unwrap().to_owned();
+        let data = data.to_str().unwrap().to_owned();
+        let config = config.to_str().unwrap().to_owned();
+        let cache = cache.to_str().unwrap().to_owned();
+
+        temp_env::with_vars(
+            [
+                ("HOME", Some(home.as_str())),
+                ("XDG_DATA_HOME", Some(data.as_str())),
+                ("XDG_CONFIG_HOME", Some(config.as_str())),
+                ("XDG_CACHE_HOME", Some(cache.as_str())),
+            ],
+            || {
+                let mut options = InstallOptions::default();
+                options.icon_path = Some(icon_path.display().to_string().into());
+                options.icon_name = Some("brand-icon".into());
+                let request = InstallRequest {
+                    source: InstallSource::File(archive.display().to_string().into()),
+                    options,
+                };
+                let info = install(&install_root, None, request).unwrap();
+
+                let manifest = crate::registry::find(&install_root, &info.id).unwrap();
+                assert_eq!(manifest.icon_name.as_deref(), Some("brand-icon"));
+                assert_eq!(manifest.icon_files.len(), 1);
+                assert!(manifest.icon_files[0]
+                    .file_name()
+                    .unwrap()
+                    .to_string_lossy()
+                    .ends_with("brand-icon.png"));
+
+                let desktop = std::fs::read_to_string(&manifest.desktop_file).unwrap();
+                assert!(desktop.contains("Icon=brand-icon"));
+
+                crate::registry::remove(&manifest, &install_root).unwrap();
+            },
+        );
+    }
+
+    #[test]
+    fn manual_properties_override_detection() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path();
+        let home = root.join("home");
+        let data = home.join(".local/share");
+        let config = home.join(".config");
+        let cache = home.join(".cache");
+        std::fs::create_dir_all(&data).unwrap();
+        let archive = make_bundle(root);
+        let install_root = home.join(".local/opt");
+
+        let home = home.to_str().unwrap().to_owned();
+        let data = data.to_str().unwrap().to_owned();
+        let config = config.to_str().unwrap().to_owned();
+        let cache = cache.to_str().unwrap().to_owned();
+
+        temp_env::with_vars(
+            [
+                ("HOME", Some(home.as_str())),
+                ("XDG_DATA_HOME", Some(data.as_str())),
+                ("XDG_CONFIG_HOME", Some(config.as_str())),
+                ("XDG_CACHE_HOME", Some(cache.as_str())),
+            ],
+            || {
+                let mut options = InstallOptions::default();
+                options.name = Some("Custom Name".into());
+                options.version = Some("9.9.9".into());
+                options.comment = Some("Custom comment".into());
+                options.categories = vec!["Game".into()];
+                options.mime_types = vec!["x-scheme-handler/custom".into()];
+                options.terminal = Some(true);
+                let request = InstallRequest {
+                    source: InstallSource::File(archive.display().to_string().into()),
+                    options,
+                };
+                let info = install(&install_root, None, request).unwrap();
+
+                let manifest = crate::registry::find(&install_root, &info.id).unwrap();
+                assert_eq!(manifest.name.as_ref(), "Custom Name");
+                assert_eq!(manifest.version.as_deref(), Some("9.9.9"));
+
+                let desktop = std::fs::read_to_string(&manifest.desktop_file).unwrap();
+                assert!(desktop.contains("Name=Custom Name"));
+                assert!(desktop.contains("Comment=Custom comment"));
+                assert!(desktop.contains("Categories=Game;"));
+                assert!(desktop.contains("MimeType=x-scheme-handler/custom;"));
+                assert!(desktop.contains("Terminal=true"));
+
+                crate::registry::remove(&manifest, &install_root).unwrap();
+            },
+        );
+    }
+
+    /// Bundle with a desktop entry and executable but no icon file.
+    fn make_plain_bundle(root: &Path) -> PathBuf {
+        use std::os::unix::fs::PermissionsExt as _;
+
+        let bundle = root.join("bundle/PlainApp");
+        std::fs::create_dir_all(bundle.join("bin")).unwrap();
+        let executable = bundle.join("bin/plainapp");
+        std::fs::write(&executable, b"\x7fELF\x02\x01\x01\x00fake").unwrap();
+        std::fs::set_permissions(&executable, std::fs::Permissions::from_mode(0o755)).unwrap();
+        std::fs::write(
+            bundle.join("plainapp.desktop"),
+            "[Desktop Entry]\nType=Application\nName=Plain App\nComment=No icon here\nExec=plainapp\nIcon=plainapp\nCategories=Utility;\n",
+        )
+        .unwrap();
+
+        let archive_path = root.join("PlainApp.tar.gz");
+        let file = std::fs::File::create(&archive_path).unwrap();
+        let encoder = flate2::write::GzEncoder::new(file, flate2::Compression::default());
+        let mut builder = tar::Builder::new(encoder);
+        builder.append_dir_all("PlainApp", &bundle).unwrap();
+        builder.finish().unwrap();
+        archive_path
     }
 }

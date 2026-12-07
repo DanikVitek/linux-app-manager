@@ -48,7 +48,7 @@ pub fn InstallDialog(
         match mode.get_untracked() {
             InstallMode::File => file_path
                 .get_untracked()
-                .map(InstallSource::File)
+                .map(|p| InstallSource::File(p.into()))
                 .ok_or_else(|| t(locale.get_untracked(), "install.sourceRequired").to_owned()),
             InstallMode::Url => {
                 let url = url.get_untracked().trim().to_owned();
@@ -56,7 +56,10 @@ pub fn InstallDialog(
                 if url.is_empty() {
                     return Err(t(locale.get_untracked(), "install.sourceRequired").to_owned());
                 }
-                Ok(InstallSource::Url { url, sha256 })
+                Ok(InstallSource::Url {
+                    url: url.into(),
+                    sha256: sha256.into(),
+                })
             }
         }
     };
@@ -90,7 +93,8 @@ pub fn InstallDialog(
             };
             match api::inspect_install(&request).await {
                 Ok(found) => {
-                    set_chosen_executable.set(found.executable.clone());
+                    set_chosen_executable
+                        .set(found.executable.clone().map(|s| s.to_string()));
                     set_preview.set(Some(found));
                     set_source.set(Some(source));
                     set_local_error.set(None);
@@ -111,7 +115,10 @@ pub fn InstallDialog(
         };
         let options = InstallOptions {
             name: None,
-            executable: chosen_executable.get_untracked(),
+            executable: chosen_executable
+                .get_untracked()
+                .map(|s| s.into()),
+            ..Default::default()
         };
         set_busy.set(true);
         spawn_local(async move {
@@ -177,9 +184,13 @@ pub fn InstallDialog(
                                             {move || t(locale.get(), "install.chooseFile")}
                                         </button>
                                         <span class="path">
-                                            {move || file_path.get().unwrap_or_else(|| {
-                                                t(locale.get(), "install.noFile").to_owned()
-                                            })}
+                                            {move || {
+                                                file_path
+                                                    .get()
+                                                    .unwrap_or_else(|| {
+                                                        t(locale.get(), "install.noFile").to_owned()
+                                                    })
+                                            }}
                                         </span>
                                     </div>
                                 }
@@ -189,14 +200,22 @@ pub fn InstallDialog(
                                     <div class="stack">
                                         <input
                                             type="text"
-                                            placeholder=move || t(locale.get(), "install.urlPlaceholder")
+                                            placeholder=move || t(
+                                                locale.get(),
+                                                "install.urlPlaceholder",
+                                            )
                                             prop:value=move || url.get()
-                                            on:input=move |event| set_url.set(event_target_value(&event))
+                                            on:input=move |event| {
+                                                set_url.set(event_target_value(&event))
+                                            }
                                         />
                                         <input
                                             type="text"
                                             spellcheck="false"
-                                            placeholder=move || t(locale.get(), "install.hashPlaceholder")
+                                            placeholder=move || t(
+                                                locale.get(),
+                                                "install.hashPlaceholder",
+                                            )
                                             prop:value=move || checksum.get()
                                             on:input=move |event| {
                                                 set_checksum.set(event_target_value(&event))
@@ -220,9 +239,9 @@ pub fn InstallDialog(
                         >
                             {move || t(locale.get(), "install.install")}
                         </button>
-                        <button on:click=move |_| open.set(false)>
-                            {move || t(locale.get(), "install.cancel")}
-                        </button>
+                        <button on:click=move |_| {
+                            open.set(false)
+                        }>{move || t(locale.get(), "install.cancel")}</button>
                     </div>
 
                     {move || {
@@ -230,9 +249,14 @@ pub fn InstallDialog(
                             .get()
                             .map(|message| view! { <p class="inline-error">{message}</p> })
                     }}
-                    {move || busy.get().then(|| view! {
-                        <p class="muted">{move || t(locale.get(), "install.busy")}</p>
-                    })}
+                    {move || {
+                        busy.get()
+                            .then(|| {
+                                view! {
+                                    <p class="muted">{move || t(locale.get(), "install.busy")}</p>
+                                }
+                            })
+                    }}
 
                     {move || {
                         preview
@@ -267,14 +291,15 @@ fn preview_view(
                 {preview
                     .icon
                     .clone()
-                    .map(|icon| view! { <img class="preview-icon" src=icon alt="" /> })}
-                <div>
-                    <strong>{preview.name.clone()}</strong>
+                    .map(|icon| {
+                        view! { <img class="preview-icon" src=icon.to_string() alt="" /> }
+                    })} <div>
+                    <strong>{preview.name.clone().to_string()}</strong>
                     {preview
                         .version
                         .clone()
-                        .map(|version| view! { <span class="badge muted">{version}</span> })}
-                    <p class="muted">{preview.comment.clone().unwrap_or_default()}</p>
+                        .map(|version| view! { <span class="badge muted">{version.to_string()}</span> })}
+                    <p class="muted">{preview.comment.clone().unwrap_or_default().to_string()}</p>
                 </div>
             </div>
             <dl class="meta">
@@ -283,39 +308,53 @@ fn preview_view(
                 <dt>{move || t(locale.get(), "install.size")}</dt>
                 <dd>{format::bytes(preview.payload_size)}</dd>
                 <dt>{move || t(locale.get(), "details.desktopFile")}</dt>
-                <dd class="mono">{preview.desktop_file.clone().unwrap_or_else(|| "–".to_owned())}</dd>
+                <dd class="mono">
+                    {preview
+                        .desktop_file
+                        .clone()
+                        .unwrap_or_else(|| "–".into())
+                        .to_string()}
+                </dd>
             </dl>
-            {has_choices.then(|| {
-                view! {
-                    <label class="field">
-                        <span>{move || t(locale.get(), "install.executable")}</span>
-                        <select
-                            prop:value=move || chosen_executable.get().unwrap_or_default()
-                            on:change=move |event| {
-                                set_chosen_executable.set(Some(event_target_value(&event)))
-                            }
-                        >
-                            <For each=move || candidates.clone() key=|candidate| candidate.clone() let:candidate>
-                                <option value=candidate.clone()>{candidate.clone()}</option>
-                            </For>
-                        </select>
-                    </label>
-                }
-            })}
-            {(!preview.warnings.is_empty()).then(|| {
-                view! {
-                    <div class="warnings">
-                        <h4>{move || t(locale.get(), "install.warnings")}</h4>
-                        <ul>
-                            {preview
-                                .warnings
-                                .iter()
-                                .map(|warning| view! { <li>{warning.clone()}</li> })
-                                .collect_view()}
-                        </ul>
-                    </div>
-                }
-            })}
+            {has_choices
+                .then(|| {
+                    view! {
+                        <label class="field">
+                            <span>{move || t(locale.get(), "install.executable")}</span>
+                            <select
+                                prop:value=move || chosen_executable.get().unwrap_or_default()
+                                on:change=move |event| {
+                                    set_chosen_executable.set(Some(event_target_value(&event)))
+                                }
+                            >
+                                <For
+                                    each=move || candidates.clone()
+                                    key=|candidate| candidate.clone()
+                                    let:candidate
+                                >
+                                    <option value=candidate.clone().to_string()>
+                                        {candidate.clone().to_string()}
+                                    </option>
+                                </For>
+                            </select>
+                        </label>
+                    }
+                })}
+            {(!preview.warnings.is_empty())
+                .then(|| {
+                    view! {
+                        <div class="warnings">
+                            <h4>{move || t(locale.get(), "install.warnings")}</h4>
+                            <ul>
+                                {preview
+                                    .warnings
+                                    .iter()
+                                    .map(|warning| view! { <li>{warning.clone().to_string()}</li> })
+                                    .collect_view()}
+                            </ul>
+                        </div>
+                    }
+                })}
         </section>
     }
 }
