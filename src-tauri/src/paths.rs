@@ -1,0 +1,76 @@
+//! XDG-aware filesystem locations used by the application.
+
+use std::path::PathBuf;
+
+use xdg::BaseDirectories;
+
+use crate::error::Error;
+
+/// Prefix used for this application's own config, data and cache files.
+const APP_DIR: &str = "linux-app-manager";
+
+fn base() -> BaseDirectories {
+    BaseDirectories::new()
+}
+
+fn app() -> BaseDirectories {
+    BaseDirectories::with_prefix(APP_DIR)
+}
+
+fn data_home() -> PathBuf {
+    base()
+        .get_data_home()
+        .unwrap_or_else(|| PathBuf::from("/tmp"))
+}
+
+/// Every XDG data directory, user directory first.
+pub fn data_dirs() -> Vec<PathBuf> {
+    let mut dirs = base().get_data_dirs();
+    dirs.insert(0, data_home());
+    dirs
+}
+
+/// `~/.local/share/applications` (or the XDG equivalent).
+pub fn applications_dir() -> PathBuf {
+    data_home().join("applications")
+}
+
+/// `~/.local/bin` (or the sibling of the XDG data home).
+pub fn bin_dir() -> PathBuf {
+    data_home()
+        .parent()
+        .map_or_else(|| PathBuf::from("/tmp/bin"), |parent| parent.join("bin"))
+}
+
+/// `~/.local/opt`, the user-local equivalent of `/opt`.
+pub fn default_install_root() -> PathBuf {
+    data_home()
+        .parent()
+        .map_or_else(|| PathBuf::from("/tmp/opt"), |parent| parent.join("opt"))
+}
+
+/// `~/.local/share/icons/hicolor`.
+pub fn hicolor_dir() -> PathBuf {
+    data_home().join("icons/hicolor")
+}
+
+/// `~/.cache/linux-app-manager`.
+pub fn cache_dir() -> PathBuf {
+    app()
+        .get_cache_home()
+        .unwrap_or_else(|| PathBuf::from("/tmp/linux-app-manager"))
+}
+
+/// Path of the settings file.
+pub fn settings_path() -> PathBuf {
+    app()
+        .get_config_home()
+        .unwrap_or_else(|| PathBuf::from("/tmp"))
+        .join("config.toml")
+}
+
+/// Create a directory and return it, mapping errors.
+pub fn ensure_dir(path: &std::path::Path) -> Result<(), Error> {
+    std::fs::create_dir_all(path)?;
+    Ok(())
+}

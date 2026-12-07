@@ -1,6 +1,10 @@
+mod api;
 mod app;
+mod components;
+mod format;
+mod i18n;
 
-use app::*;
+use app::App;
 use leptos::prelude::*;
 
 fn main() {
@@ -9,5 +13,5 @@ fn main() {
         view! {
             <App/>
         }
-    })
+    });
 }

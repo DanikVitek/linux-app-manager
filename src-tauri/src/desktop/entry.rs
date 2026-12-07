@@ -1,0 +1,438 @@
+//! Minimal parser for the freedesktop.org desktop entry format.
+
+use std::collections::BTreeMap;
+use std::path::{
+    Path,
+    PathBuf,
+};
+
+/// A parsed desktop file: groups of key/value pairs.
+#[derive(Debug, Clone, Default)]
+pub struct DesktopFile {
+    groups: BTreeMap<String, BTreeMap<String, String>>,
+}
+
+/// The fields of a `.desktop` entry relevant to the app manager.
+#[derive(Debug, Clone)]
+pub struct DesktopEntry {
+    pub path: PathBuf,
+    /// Desktop file id: the relative path with `/` replaced by `-`.
+    pub id: String,
+    pub name: String,
+    pub generic_name: Option<String>,
+    pub comment: Option<String>,
+    pub icon: Option<String>,
+    pub exec: Option<String>,
+    pub categories: Vec<String>,
+    pub mime_types: Vec<String>,
+    pub no_display: bool,
+    pub hidden: bool,
+    pub version: Option<String>,
+    pub flatpak: bool,
+}
+
+impl DesktopFile {
+    /// Parse a desktop file.
+    pub fn parse(input: &str) -> Self {
+        let mut groups: BTreeMap<String, BTreeMap<String, String>> = BTreeMap::new();
+        let mut current: Option<String> = None;
+        for raw in input.lines() {
+            let line = raw.trim();
+            if line.is_empty() || line.starts_with('#') {
+                continue;
+            }
+            if let Some(group) = line.strip_prefix('[').and_then(|l| l.strip_suffix(']')) {
+                groups.entry(group.to_owned()).or_default();
+                current = Some(group.to_owned());
+                continue;
+            }
+            let Some((key, value)) = line.split_once('=') else {
+                continue;
+            };
+            let Some(group) = current.as_ref() else {
+                continue;
+            };
+            groups
+                .entry(group.clone())
+                .or_default()
+                .insert(key.trim().to_owned(), unescape(value.trim()));
+        }
+        Self { groups }
+    }
+
+    /// Read and parse a desktop file.
+    pub fn from_path(path: &Path) -> std::io::Result<Self> {
+        Ok(Self::parse(&std::fs::read_to_string(path)?))
+    }
+
+    /// Value of `key` in `group`.
+    pub fn get(&self, group: &str, key: &str) -> Option<&str> {
+        self.groups.get(group)?.get(key).map(String::as_str)
+    }
+
+    /// Set `key` in `group`, creating the group if needed.
+    pub fn set(&mut self, group: &str, key: &str, value: &str) {
+        self.groups
+            .entry(group.to_owned())
+            .or_default()
+            .insert(key.to_owned(), value.to_owned());
+    }
+
+    /// Remove `key` from `group`.
+    pub fn remove(&mut self, group: &str, key: &str) {
+        if let Some(entries) = self.groups.get_mut(group) {
+            entries.remove(key);
+        }
+    }
+
+    /// The group names present in the file.
+    pub fn group_names(&self) -> impl Iterator<Item = &str> {
+        self.groups.keys().map(String::as_str)
+    }
+
+    /// Serialize back to desktop file syntax.
+    pub fn render(&self) -> String {
+        let mut out = String::new();
+        for (group, entries) in &self.groups {
+            out.push('[');
+            out.push_str(group);
+            out.push_str("]\n");
+            for (key, value) in entries {
+                out.push_str(key);
+                out.push('=');
+                out.push_str(&escape_value(value));
+                out.push('\n');
+            }
+            out.push('\n');
+        }
+        out
+    }
+}
+
+impl DesktopEntry {
+    /// Build an entry from a desktop file, resolving localized names.
+    pub fn from_file(
+        path: &Path,
+        id: String,
+        locale: Option<&str>,
+    ) -> Result<Self, crate::error::Error> {
+        let file = DesktopFile::from_path(path)?;
+        let entry_type = file.get("Desktop Entry", "Type");
+        if entry_type.is_some_and(|kind| kind != "Application") {
+            return Err(crate::error::Error::Desktop(format!(
+                "{} is not an application entry",
+                path.display()
+            )));
+        }
+        let name = localized(&file, "Desktop Entry", "Name", locale)
+            .unwrap_or_else(|| "Unnamed application".to_owned());
+        let categories = list_value(file.get("Desktop Entry", "Categories"));
+        let mime_types = list_value(file.get("Desktop Entry", "MimeType"));
+        Ok(Self {
+            path: path.to_path_buf(),
+            id,
+            name,
+            generic_name: localized(&file, "Desktop Entry", "GenericName", locale),
+            comment: localized(&file, "Desktop Entry", "Comment", locale),
+            icon: file.get("Desktop Entry", "Icon").map(str::to_owned),
+            exec: file.get("Desktop Entry", "Exec").map(str::to_owned),
+            categories,
+            mime_types,
+            no_display: is_true(file.get("Desktop Entry", "NoDisplay")),
+            hidden: is_true(file.get("Desktop Entry", "Hidden")),
+            version: file
+                .get("Desktop Entry", "X-AppImage-Version")
+                .or_else(|| file.get("Desktop Entry", "X-Flatpak-Version"))
+                .or_else(|| file.get("Desktop Entry", "X-Version"))
+                .map(str::to_owned),
+            flatpak: file.get("Desktop Entry", "X-Flatpak").is_some(),
+        })
+    }
+}
+
+/// Look up a localized key such as `Name[uk_UA]`, falling back to `Name`.
+pub fn localized(
+    file: &DesktopFile,
+    group: &str,
+    key: &str,
+    locale: Option<&str>,
+) -> Option<String> {
+    if let Some(locale) = locale {
+        for candidate in locale_candidates(locale) {
+            let localized_key = format!("{key}[{candidate}]");
+            if let Some(value) = file.get(group, &localized_key) {
+                return Some(value.to_owned());
+            }
+        }
+    }
+    file.get(group, key).map(str::to_owned)
+}
+
+/// Candidate locale spellings, most specific first.
+fn locale_candidates(locale: &str) -> Vec<String> {
+    let without_encoding = locale.split('.').next().unwrap_or(locale);
+    let normalized = without_encoding.replace('-', "_");
+    let mut candidates = vec![normalized.clone()];
+    let (base, modifier) = match normalized.split_once('@') {
+        Some((base, modifier)) => (base, Some(modifier)),
+        None => (normalized.as_str(), None),
+    };
+    let language = base.split('_').next().unwrap_or(base);
+    if base != language {
+        candidates.push(language.to_owned());
+    }
+    if let Some(modifier) = modifier {
+        candidates.push(format!("{language}@{modifier}"));
+    }
+    candidates
+}
+
+fn is_true(value: Option<&str>) -> bool {
+    value.is_some_and(|value| value.eq_ignore_ascii_case("true"))
+}
+
+/// Split a semicolon-separated desktop value.
+pub fn list_value(value: Option<&str>) -> Vec<String> {
+    value
+        .unwrap_or_default()
+        .split(';')
+        .map(str::trim)
+        .filter(|part| !part.is_empty())
+        .map(str::to_owned)
+        .collect()
+}
+
+/// Unescape a desktop entry value.
+fn unescape(value: &str) -> String {
+    let mut out = String::with_capacity(value.len());
+    let mut chars = value.chars();
+    while let Some(ch) = chars.next() {
+        if ch != '\\' {
+            out.push(ch);
+            continue;
+        }
+        match chars.next() {
+            Some('s') => out.push(' '),
+            Some('n') => out.push('\n'),
+            Some('t') => out.push('\t'),
+            Some('r') => out.push('\r'),
+            Some('\\') => out.push('\\'),
+            Some(other) => {
+                out.push('\\');
+                out.push(other);
+            }
+            None => out.push('\\'),
+        }
+    }
+    out
+}
+
+/// Escape a desktop entry value.
+fn escape_value(value: &str) -> String {
+    let mut out = String::with_capacity(value.len());
+    for ch in value.chars() {
+        match ch {
+            '\\' => out.push_str("\\\\"),
+            '\n' => out.push_str("\\n"),
+            '\t' => out.push_str("\\t"),
+            '\r' => out.push_str("\\r"),
+            other => out.push(other),
+        }
+    }
+    out
+}
+
+/// Tokenize an `Exec` value, returning byte spans and unquoted tokens.
+pub fn exec_tokens(exec: &str) -> Vec<(core::ops::Range<usize>, String)> {
+    let mut tokens = Vec::new();
+    let bytes = exec.as_bytes();
+    let mut index = 0;
+    while index < bytes.len() {
+        while index < bytes.len() && bytes[index].is_ascii_whitespace() {
+            index += 1;
+        }
+        if index >= bytes.len() {
+            break;
+        }
+        let start = index;
+        let mut token = String::new();
+        let mut quoted = false;
+        while index < bytes.len() {
+            let byte = bytes[index];
+            if quoted {
+                match byte {
+                    b'"' => quoted = false,
+                    b'\\' => {
+                        index += 1;
+                        if let Some(&next) = bytes.get(index) {
+                            token.push(next as char);
+                        }
+                    }
+                    _ => token.push(byte as char),
+                }
+            } else if byte == b'"' {
+                quoted = true;
+            } else if byte.is_ascii_whitespace() {
+                break;
+            } else if byte == b'\\' {
+                index += 1;
+                if let Some(&next) = bytes.get(index) {
+                    token.push(next as char);
+                }
+            } else {
+                token.push(byte as char);
+            }
+            index += 1;
+        }
+        tokens.push((start..index, token));
+    }
+    tokens
+}
+
+/// The program a desktop entry executes, skipping `env` assignments.
+pub fn exec_program(exec: &str) -> Option<String> {
+    let tokens = exec_tokens(exec);
+    let mut iter = tokens.iter().map(|(_, token)| token.as_str());
+    let mut token = iter.next()?;
+    if token == "env" {
+        token = iter.next()?;
+        while token.contains('=') {
+            token = iter.next()?;
+        }
+    }
+    Some(token.to_owned())
+}
+
+/// Field codes used by an `Exec` value, deduplicated in order.
+pub fn field_codes(exec: &str) -> Vec<String> {
+    let mut codes: Vec<String> = Vec::new();
+    for (_, token) in exec_tokens(exec) {
+        let mut chars = token.chars();
+        if chars.next() != Some('%') {
+            continue;
+        }
+        let Some(code) = chars.next() else {
+            continue;
+        };
+        if chars.next().is_some() || code == '%' {
+            continue;
+        }
+        let code = format!("%{code}");
+        if !codes.contains(&code) {
+            codes.push(code);
+        }
+    }
+    codes
+}
+
+/// Replace the executed program while keeping arguments and field codes.
+pub fn rewrite_exec(exec: &str, program: &str) -> String {
+    let tokens = exec_tokens(exec);
+    let mut target = None;
+    let mut index = 0;
+    if tokens.first().is_some_and(|(_, token)| token == "env") {
+        index = 1;
+        while let Some((_, token)) = tokens.get(index) {
+            if token.contains('=') {
+                index += 1;
+            } else {
+                break;
+            }
+        }
+    }
+    if let Some((span, _)) = tokens.get(index) {
+        target = Some(span.clone());
+    }
+    let quoted = quote_exec_arg(program);
+    match target {
+        Some(span) => format!("{}{}{}", &exec[..span.start], quoted, &exec[span.end..]),
+        None => quoted,
+    }
+}
+
+/// Quote a single `Exec` argument.
+pub fn quote_exec_arg(arg: &str) -> String {
+    if !arg.is_empty()
+        && arg
+            .chars()
+            .all(|ch| !ch.is_whitespace() && !matches!(ch, '"' | '\'' | '\\' | '$' | '`'))
+    {
+        return arg.to_owned();
+    }
+    let mut out = String::from("\"");
+    for ch in arg.chars() {
+        match ch {
+            '"' | '\\' | '$' | '`' => {
+                out.push('\\');
+                out.push(ch);
+            }
+            other => out.push(other),
+        }
+    }
+    out.push('"');
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const SAMPLE: &str = r#"
+[Desktop Entry]
+Type=Application
+Name=Example
+Name[uk]=Приклад
+Comment=A test application
+Exec=env FOO=bar /opt/example/bin/example %U
+Icon=example
+Categories=Development;IDE;
+MimeType=x-scheme-handler/example;text/plain;
+NoDisplay=false
+"#;
+
+    #[test]
+    fn parses_groups_and_values() {
+        let file = DesktopFile::parse(SAMPLE);
+        assert_eq!(file.get("Desktop Entry", "Name"), Some("Example"));
+        assert_eq!(
+            file.get("Desktop Entry", "Categories"),
+            Some("Development;IDE;")
+        );
+    }
+
+    #[test]
+    fn resolves_localized_names() {
+        let file = DesktopFile::parse(SAMPLE);
+        assert_eq!(
+            localized(&file, "Desktop Entry", "Name", Some("uk-UA")).as_deref(),
+            Some("Приклад")
+        );
+        assert_eq!(
+            localized(&file, "Desktop Entry", "Name", Some("de-DE")).as_deref(),
+            Some("Example")
+        );
+    }
+
+    #[test]
+    fn finds_program_after_env() {
+        let exec = "env FOO=bar /opt/example/bin/example %U";
+        assert_eq!(
+            exec_program(exec).as_deref(),
+            Some("/opt/example/bin/example")
+        );
+        assert_eq!(
+            rewrite_exec(exec, "/home/user/.local/bin/example"),
+            "env FOO=bar /home/user/.local/bin/example %U"
+        );
+    }
+
+    #[test]
+    fn collects_field_codes() {
+        assert_eq!(field_codes("app %U %F %U %%"), vec!["%U", "%F"]);
+    }
+
+    #[test]
+    fn quotes_arguments_with_spaces() {
+        assert_eq!(quote_exec_arg("/home/user/my app"), "\"/home/user/my app\"");
+    }
+}

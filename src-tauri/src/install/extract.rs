@@ -1,0 +1,270 @@
+//! Safe extraction of AppImages and archive bundles.
+
+use std::io::Read;
+use std::path::{
+    Component,
+    Path,
+    PathBuf,
+};
+
+use api_types::BundleKind;
+
+use crate::error::Error;
+
+/// Maximum extracted size (8 GiB).
+const MAX_EXTRACTED: u64 = 8 * 1024 * 1024 * 1024;
+
+/// Extract an AppImage into `work` using its embedded runtime.
+pub fn extract_appimage(source: &Path, staging: &Path, work: &Path) -> Result<(), Error> {
+    use std::os::unix::fs::PermissionsExt as _;
+
+    let temporary = staging.join("source.AppImage");
+    std::fs::copy(source, &temporary)?;
+    let mut permissions = std::fs::metadata(&temporary)?.permissions();
+    permissions.set_mode(0o755);
+    std::fs::set_permissions(&temporary, permissions)?;
+
+    let output = std::process::Command::new(&temporary)
+        .arg("--appimage-extract")
+        .current_dir(work)
+        .output()?;
+    if !output.status.success() {
+        return Err(Error::InvalidBundle(format!(
+            "AppImage extraction failed: {}",
+            String::from_utf8_lossy(&output.stderr).trim()
+        )));
+    }
+    let _ = std::fs::remove_file(&temporary);
+    Ok(())
+}
+
+/// Extract an archive bundle into `work`.
+pub fn extract_archive(kind: BundleKind, source: &Path, work: &Path) -> Result<(), Error> {
+    crate::paths::ensure_dir(work)?;
+    let file = std::fs::File::open(source)?;
+    match kind {
+        BundleKind::TarGz => extract_tar(flate2::read::GzDecoder::new(file), work),
+        BundleKind::TarXz => extract_tar(xz2::read::XzDecoder::new(file), work),
+        BundleKind::TarZst => extract_tar(zstd::stream::read::Decoder::new(file)?, work),
+        BundleKind::Zip => extract_zip(source, work),
+        BundleKind::AppImage => Err(Error::UnsupportedFormat),
+    }
+}
+
+fn extract_tar<R: Read>(reader: R, work: &Path) -> Result<(), Error> {
+    use std::os::unix::fs::PermissionsExt as _;
+
+    let mut archive = tar::Archive::new(reader);
+    let mut total = 0u64;
+    for entry in archive.entries()? {
+        let mut entry = entry?;
+        let entry_type = entry.header().entry_type();
+        let path = entry.path()?.into_owned();
+        let destination = safe_join(work, &path)?;
+        match entry_type {
+            tar::EntryType::Directory => {
+                std::fs::create_dir_all(&destination)?;
+            }
+            tar::EntryType::Regular | tar::EntryType::Continuous => {
+                total = total.saturating_add(entry.size());
+                if total > MAX_EXTRACTED {
+                    return Err(Error::InvalidBundle("archive is too large".to_owned()));
+                }
+                if let Some(parent) = destination.parent() {
+                    std::fs::create_dir_all(parent)?;
+                }
+                let mut output = std::fs::File::create(&destination)?;
+                std::io::copy(&mut entry, &mut output)?;
+                let mode = entry.header().mode().unwrap_or(0o644);
+                std::fs::set_permissions(
+                    &destination,
+                    std::fs::Permissions::from_mode(mode & 0o777),
+                )?;
+            }
+            tar::EntryType::Symlink => {
+                let Some(target) = entry.link_name()? else {
+                    continue;
+                };
+                if let Some(target) = safe_link_target(work, &destination, &target) {
+                    if let Some(parent) = destination.parent() {
+                        std::fs::create_dir_all(parent)?;
+                    }
+                    let _ = std::fs::remove_file(&destination);
+                    std::os::unix::fs::symlink(target, &destination)?;
+                }
+            }
+            tar::EntryType::Link => {
+                let Some(target) = entry.link_name()? else {
+                    continue;
+                };
+                let target = safe_join(work, &target)?;
+                if target.is_file() {
+                    if let Some(parent) = destination.parent() {
+                        std::fs::create_dir_all(parent)?;
+                    }
+                    let _ = std::fs::hard_link(&target, &destination);
+                }
+            }
+            _ => {}
+        }
+    }
+    Ok(())
+}
+
+fn extract_zip(source: &Path, work: &Path) -> Result<(), Error> {
+    use std::os::unix::fs::PermissionsExt as _;
+
+    let file = std::fs::File::open(source)?;
+    let mut archive = zip::ZipArchive::new(std::io::BufReader::new(file))?;
+    let mut total = 0u64;
+    for index in 0..archive.len() {
+        let mut entry = archive.by_index(index)?;
+        let entry_name = entry
+            .name()
+            .map(|name| name.into_owned())
+            .unwrap_or_default();
+        let Some(relative) = entry.enclosed_name() else {
+            return Err(Error::InvalidBundle(format!(
+                "archive entry has an unsafe path: {entry_name}"
+            )));
+        };
+        let destination = work.join(&relative);
+        if entry.is_dir() {
+            std::fs::create_dir_all(&destination)?;
+            continue;
+        }
+        if let Some(parent) = destination.parent() {
+            std::fs::create_dir_all(parent)?;
+        }
+        if entry.is_symlink() {
+            let mut target = String::new();
+            entry.read_to_string(&mut target)?;
+            if let Some(target) = safe_link_target(work, &destination, Path::new(&target)) {
+                let _ = std::fs::remove_file(&destination);
+                std::os::unix::fs::symlink(target, &destination)?;
+            }
+            continue;
+        }
+        total = total.saturating_add(entry.size());
+        if total > MAX_EXTRACTED {
+            return Err(Error::InvalidBundle("archive is too large".to_owned()));
+        }
+        let mut output = std::fs::File::create(&destination)?;
+        std::io::copy(&mut entry, &mut output)?;
+        if let Some(mode) = entry.unix_mode() {
+            std::fs::set_permissions(&destination, std::fs::Permissions::from_mode(mode & 0o777))?;
+        }
+    }
+    Ok(())
+}
+
+/// Join an archive-relative path onto `root`, rejecting absolute paths and `..`.
+fn safe_join(root: &Path, path: &Path) -> Result<PathBuf, Error> {
+    let mut output = root.to_path_buf();
+    for component in path.components() {
+        match component {
+            Component::Normal(part) => output.push(part),
+            Component::CurDir => {}
+            _ => {
+                return Err(Error::InvalidBundle(format!(
+                    "archive entry escapes the destination: {}",
+                    path.display()
+                )));
+            }
+        }
+    }
+    Ok(output)
+}
+
+/// Validate a symlink target, returning it unchanged when it stays inside `root`.
+fn safe_link_target(root: &Path, link: &Path, target: &Path) -> Option<PathBuf> {
+    if target.is_absolute() {
+        return None;
+    }
+    let base = link.parent()?;
+    let mut stack: Vec<Component<'_>> = base.components().collect();
+    for component in target.components() {
+        match component {
+            Component::Normal(part) => stack.push(Component::Normal(part)),
+            Component::CurDir => {}
+            Component::ParentDir => {
+                stack.pop()?;
+            }
+            _ => return None,
+        }
+    }
+    let resolved: PathBuf = stack.iter().collect();
+    resolved.starts_with(root).then(|| target.to_path_buf())
+}
+
+#[cfg(test)]
+mod tests {
+    use std::io::Write as _;
+
+    use super::*;
+
+    fn make_tar_gz(path: &Path, entries: &[(&str, &[u8])]) {
+        let file = std::fs::File::create(path).unwrap();
+        let encoder = flate2::write::GzEncoder::new(file, flate2::Compression::default());
+        let mut builder = tar::Builder::new(encoder);
+        for (name, data) in entries {
+            let mut header = tar::Header::new_gnu();
+            header.set_size(data.len() as u64);
+            header.set_mode(0o755);
+            header.set_cksum();
+            builder.append_data(&mut header, name, *data).unwrap();
+        }
+        builder.finish().unwrap();
+    }
+
+    #[test]
+    fn extracts_tar_gz_entries() {
+        let temp = tempfile::tempdir().unwrap();
+        let archive = temp.path().join("bundle.tar.gz");
+        make_tar_gz(
+            &archive,
+            &[("app/bin/tool", b"hello"), ("app/share/data.txt", b"data")],
+        );
+        let work = temp.path().join("work");
+        extract_archive(BundleKind::TarGz, &archive, &work).unwrap();
+        assert_eq!(
+            std::fs::read_to_string(work.join("app/bin/tool")).unwrap(),
+            "hello"
+        );
+        assert_eq!(
+            std::fs::read_to_string(work.join("app/share/data.txt")).unwrap(),
+            "data"
+        );
+    }
+
+    #[test]
+    fn extracts_zip_entries() {
+        let temp = tempfile::tempdir().unwrap();
+        let archive = temp.path().join("bundle.zip");
+        {
+            let file = std::fs::File::create(&archive).unwrap();
+            let mut writer = zip::ZipWriter::new(file);
+            let options = zip::write::SimpleFileOptions::default().unix_permissions(0o755);
+            writer.start_file("app/bin/tool", options).unwrap();
+            writer.write_all(b"hello").unwrap();
+            writer.finish().unwrap();
+        }
+        let work = temp.path().join("work");
+        extract_archive(BundleKind::Zip, &archive, &work).unwrap();
+        assert_eq!(
+            std::fs::read_to_string(work.join("app/bin/tool")).unwrap(),
+            "hello"
+        );
+    }
+
+    #[test]
+    fn rejects_escaping_paths() {
+        let root = Path::new("/tmp/root");
+        assert!(safe_join(root, Path::new("../escape")).is_err());
+        assert!(safe_join(root, Path::new("/absolute")).is_err());
+        assert_eq!(
+            safe_join(root, Path::new("ok/file")).unwrap(),
+            root.join("ok/file")
+        );
+    }
+}

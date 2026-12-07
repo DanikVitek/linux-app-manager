@@ -1,21 +1,23 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
-  "productName": "linux-app-manager",
+  "productName": "Linux App Manager",
   "version": "0.1.0",
   "identifier": "me.danik.linux-app-manager",
   "build": {
     "beforeDevCommand": "trunk serve",
     "devUrl": "http://localhost:1420",
-    "beforeBuildCommand": "trunk build",
+    "beforeBuildCommand": "trunk build --release",
     "frontendDist": "../dist"
   },
   "app": {
     "withGlobalTauri": true,
     "windows": [
       {
-        "title": "linux-app-manager",
-        "width": 800,
-        "height": 600
+        "title": "Linux App Manager",
+        "width": 1100,
+        "height": 720,
+        "minWidth": 720,
+        "minHeight": 480
       }
     ],
     "security": {
@@ -25,6 +27,9 @@
   "bundle": {
     "active": true,
     "targets": "all",
+    "category": "Utility",
+    "shortDescription": "Universal application manager for Linux",
+    "longDescription": "Install and manage AppImages, archive bundles and system packages with proper desktop integration.",
     "icon": [
       "icons/32x32.png",
       "icons/128x128.png",

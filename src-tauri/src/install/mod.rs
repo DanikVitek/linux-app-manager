@@ -1,0 +1,911 @@
+//! Installing and inspecting application bundles.
+
+mod extract;
+mod source;
+mod system;
+
+use std::path::{
+    Path,
+    PathBuf,
+};
+
+use api_types::{
+    AppInfo,
+    AppSource,
+    BundleKind,
+    InstallOptions,
+    InstallPreview,
+    InstallRequest,
+};
+pub use system::list_packages;
+use walkdir::WalkDir;
+
+use self::source::ResolvedSource;
+use crate::desktop::entry::DesktopFile;
+use crate::desktop::{
+    categories,
+    entry,
+    icons,
+};
+use crate::error::Error;
+use crate::registry::{
+    Manifest,
+    ManifestSource,
+};
+use crate::{
+    paths,
+    util,
+};
+
+/// Staging directory for an extracted bundle.
+struct Staging {
+    directory: PathBuf,
+    root: PathBuf,
+}
+
+/// Everything learned about a bundle before installing it.
+struct Analysis {
+    kind: BundleKind,
+    name: String,
+    name_overridden: bool,
+    generic_name: Option<String>,
+    comment: Option<String>,
+    version: Option<String>,
+    categories: Vec<String>,
+    mime_types: Vec<String>,
+    terminal: bool,
+    startup_wm_class: Option<String>,
+    desktop_icon: Option<String>,
+    desktop_exec: Option<String>,
+    desktop_path: Option<PathBuf>,
+    desktop: Option<DesktopFile>,
+    icon_path: Option<PathBuf>,
+    executable: Option<String>,
+    candidates: Vec<String>,
+    payload_size: u64,
+    warnings: Vec<String>,
+}
+
+struct Prepared {
+    resolved: ResolvedSource,
+    staging: Staging,
+    analysis: Analysis,
+}
+
+/// Remove leftover extraction directories from previous runs.
+pub fn cleanup_staging() {
+    let _ = std::fs::remove_dir_all(paths::cache_dir().join("staging"));
+}
+
+/// Inspect a bundle and report what would be installed.
+pub fn inspect(
+    install_root: &Path,
+    locale: Option<&str>,
+    request: InstallRequest,
+) -> Result<InstallPreview, Error> {
+    let Prepared {
+        resolved, analysis, ..
+    } = prepare(&request, locale)?;
+    let app_id = unique_id(
+        &util::slugify(&analysis.name),
+        install_root,
+        &resolved.sha256,
+    );
+    let icon = analysis.icon_path.as_deref().and_then(icons::data_url);
+    Ok(InstallPreview {
+        app_id,
+        kind: analysis.kind,
+        name: analysis.name,
+        version: analysis.version,
+        comment: analysis.comment,
+        icon,
+        categories: categories::main_categories(&analysis.categories),
+        mime_types: analysis.mime_types,
+        executable: analysis.executable,
+        executable_candidates: analysis.candidates,
+        desktop_file: analysis.desktop_path.map(|path| path.display().to_string()),
+        warnings: analysis.warnings,
+        payload_size: analysis.payload_size,
+        source_sha256: resolved.sha256,
+    })
+}
+
+/// Install a bundle and return the resulting application entry.
+pub fn install(
+    install_root: &Path,
+    locale: Option<&str>,
+    request: InstallRequest,
+) -> Result<AppInfo, Error> {
+    let Prepared {
+        resolved,
+        staging,
+        analysis,
+    } = prepare(&request, locale)?;
+    let id = unique_id(
+        &util::slugify(&analysis.name),
+        install_root,
+        &resolved.sha256,
+    );
+    let payload_dir = install_root.join(&id);
+    if payload_dir.exists() {
+        return Err(Error::msg(format!(
+            "already installed: {}",
+            payload_dir.display()
+        )));
+    }
+    paths::ensure_dir(&payload_dir)?;
+
+    let mut created: Vec<PathBuf> = vec![payload_dir.clone()];
+    let result = (|| -> Result<AppInfo, Error> {
+        let (executable, bin_link) = match resolved.kind {
+            BundleKind::AppImage => install_appimage(&resolved, &id, &payload_dir)?,
+            _ => install_archive(&staging, &analysis, &id, &payload_dir)?,
+        };
+        created.push(bin_link.clone());
+
+        let (icon_files, installed_icon) = install_icon(analysis.icon_path.as_deref(), &id)?;
+        created.extend(icon_files.iter().cloned());
+        let icon_name = installed_icon.or_else(|| analysis.desktop_icon.clone());
+
+        let desktop_file =
+            write_desktop(&analysis, &id, &bin_link, icon_name.as_deref(), &executable)?;
+        created.push(desktop_file.clone());
+
+        let source = match resolved.kind {
+            BundleKind::AppImage => ManifestSource::AppImage,
+            _ => ManifestSource::Archive,
+        };
+        let manifest = Manifest {
+            id: id.clone(),
+            name: analysis.name.clone(),
+            version: analysis.version.clone(),
+            source,
+            source_sha256: resolved.sha256.clone(),
+            source_url: resolved.url.clone(),
+            payload_dir: payload_dir.clone(),
+            executable: executable.clone(),
+            bin_link: bin_link.clone(),
+            desktop_file: desktop_file.clone(),
+            icon_files: icon_files.clone(),
+            mime_types: analysis.mime_types.clone(),
+        };
+        manifest.write()?;
+        crate::registry::update_desktop_database(&paths::applications_dir());
+
+        Ok(AppInfo {
+            id,
+            name: analysis.name.clone(),
+            generic_name: analysis.generic_name.clone(),
+            comment: analysis.comment.clone(),
+            icon: icon_name.as_deref().and_then(resolve_icon_data),
+            categories: categories::main_categories(&analysis.categories),
+            source: match resolved.kind {
+                BundleKind::AppImage => AppSource::ManagedAppImage,
+                _ => AppSource::ManagedArchive,
+            },
+            version: analysis.version.clone(),
+            executable: Some(executable.display().to_string()),
+            mime_types: analysis.mime_types.clone(),
+            desktop_file: Some(desktop_file.display().to_string()),
+            managed: true,
+        })
+    })();
+
+    if result.is_ok() {
+        let _ = std::fs::remove_dir_all(&staging.directory);
+    } else {
+        for path in created.iter().rev() {
+            if path.is_dir() {
+                let _ = std::fs::remove_dir_all(path);
+            } else {
+                let _ = std::fs::remove_file(path);
+            }
+        }
+    }
+    result
+}
+
+fn resolve_icon_data(name: &str) -> Option<String> {
+    icons::resolve_icon(name).and_then(|path| icons::data_url(&path))
+}
+
+fn prepare(request: &InstallRequest, locale: Option<&str>) -> Result<Prepared, Error> {
+    let resolved = source::resolve(&request.source)?;
+    let staging = prepare_staging(&resolved)?;
+    let analysis = analyze(&resolved, &staging, &request.options, locale)?;
+    Ok(Prepared {
+        resolved,
+        staging,
+        analysis,
+    })
+}
+
+fn prepare_staging(resolved: &ResolvedSource) -> Result<Staging, Error> {
+    let directory = paths::cache_dir().join("staging").join(&resolved.sha256);
+    let work = directory.join("work");
+    if !directory.join(".complete").exists() {
+        if directory.exists() {
+            std::fs::remove_dir_all(&directory)?;
+        }
+        paths::ensure_dir(&work)?;
+        match resolved.kind {
+            BundleKind::AppImage => extract::extract_appimage(&resolved.path, &directory, &work)?,
+            kind => extract::extract_archive(kind, &resolved.path, &work)?,
+        }
+        std::fs::write(directory.join(".complete"), b"1")?;
+    }
+    let root = effective_root(&work)?;
+    Ok(Staging { directory, root })
+}
+
+fn effective_root(work: &Path) -> Result<PathBuf, Error> {
+    let mut entries = std::fs::read_dir(work)?
+        .flatten()
+        .filter(|entry| entry.file_name() != ".complete")
+        .collect::<Vec<_>>();
+    if entries.len() == 1 && entries[0].path().is_dir() {
+        Ok(entries.remove(0).path())
+    } else {
+        Ok(work.to_path_buf())
+    }
+}
+
+fn analyze(
+    resolved: &ResolvedSource,
+    staging: &Staging,
+    options: &InstallOptions,
+    locale: Option<&str>,
+) -> Result<Analysis, Error> {
+    let root = &staging.root;
+    let mut warnings = Vec::new();
+    let (desktop_path, desktop) = match find_desktop(root) {
+        Some(found) => (Some(found.0), Some(found.1)),
+        None => {
+            warnings.push("no .desktop file found in the bundle".to_owned());
+            (None, None)
+        }
+    };
+
+    let desktop_name = desktop
+        .as_ref()
+        .and_then(|file| entry::localized(file, "Desktop Entry", "Name", locale));
+    let source_name = util::name_from_file_name(&util::file_name(&resolved.path));
+    let name_overridden = options.name.is_some();
+    let name = options.name.clone().or(desktop_name).unwrap_or_else(|| {
+        if source_name.is_empty() {
+            "Application".to_owned()
+        } else {
+            source_name.clone()
+        }
+    });
+
+    let comment = desktop
+        .as_ref()
+        .and_then(|file| entry::localized(file, "Desktop Entry", "Comment", locale));
+    let generic_name = desktop
+        .as_ref()
+        .and_then(|file| entry::localized(file, "Desktop Entry", "GenericName", locale));
+    let categories = desktop
+        .as_ref()
+        .map(|file| entry::list_value(file.get("Desktop Entry", "Categories")))
+        .unwrap_or_default();
+    let mime_types = desktop
+        .as_ref()
+        .map(|file| entry::list_value(file.get("Desktop Entry", "MimeType")))
+        .unwrap_or_default();
+    let desktop_icon = desktop
+        .as_ref()
+        .and_then(|file| file.get("Desktop Entry", "Icon").map(str::to_owned));
+    let desktop_exec = desktop
+        .as_ref()
+        .and_then(|file| file.get("Desktop Entry", "Exec").map(str::to_owned));
+    let terminal = desktop
+        .as_ref()
+        .and_then(|file| file.get("Desktop Entry", "Terminal"))
+        .is_some_and(|value| value.eq_ignore_ascii_case("true"));
+    let startup_wm_class = desktop.as_ref().and_then(|file| {
+        file.get("Desktop Entry", "StartupWMClass")
+            .map(str::to_owned)
+    });
+    let desktop_version = desktop.as_ref().and_then(|file| {
+        file.get("Desktop Entry", "X-AppImage-Version")
+            .or_else(|| file.get("Desktop Entry", "X-Flatpak-Version"))
+            .or_else(|| file.get("Desktop Entry", "X-Version"))
+            .map(str::to_owned)
+    });
+    let version = desktop_version
+        .or_else(|| util::guess_version(&name))
+        .or_else(|| util::guess_version(&util::file_name(&resolved.path)));
+
+    let icon_path = find_bundle_icon(root, desktop_icon.as_deref(), &name);
+    if icon_path.is_none() {
+        warnings.push("no icon found in the bundle".to_owned());
+    }
+
+    let payload_size = match resolved.kind {
+        BundleKind::AppImage => resolved.size,
+        _ => directory_size(root),
+    };
+
+    let candidates = match resolved.kind {
+        BundleKind::AppImage => vec![util::file_name(&resolved.path)],
+        _ => executable_candidates(root, &name, desktop_exec.as_deref()),
+    };
+    let executable = options
+        .executable
+        .clone()
+        .filter(|candidate| candidates.contains(candidate) || root.join(candidate).is_file())
+        .or_else(|| candidates.first().cloned());
+    if executable.is_none() {
+        return Err(Error::InvalidBundle(
+            "no executable found in the bundle".to_owned(),
+        ));
+    }
+    if candidates.len() > 1 {
+        warnings.push(format!(
+            "{} executables found; using {}",
+            candidates.len(),
+            executable.as_deref().unwrap_or_default()
+        ));
+    }
+
+    Ok(Analysis {
+        kind: resolved.kind,
+        name,
+        name_overridden,
+        generic_name,
+        comment,
+        version,
+        categories,
+        mime_types,
+        terminal,
+        startup_wm_class,
+        desktop_icon,
+        desktop_exec,
+        desktop_path,
+        desktop,
+        icon_path,
+        executable,
+        candidates,
+        payload_size,
+        warnings,
+    })
+}
+
+fn find_desktop(root: &Path) -> Option<(PathBuf, DesktopFile)> {
+    let mut found: Vec<(usize, PathBuf)> = Vec::new();
+    for walked in WalkDir::new(root)
+        .max_depth(6)
+        .follow_links(true)
+        .into_iter()
+        .filter_map(Result::ok)
+    {
+        if !walked.file_type().is_file() {
+            continue;
+        }
+        let path = walked.path();
+        if path.extension().and_then(|ext| ext.to_str()) == Some("desktop") {
+            found.push((walked.depth(), path.to_path_buf()));
+        }
+    }
+    found.sort_by(|left, right| left.0.cmp(&right.0).then(left.1.cmp(&right.1)));
+    for (_, path) in found {
+        let Ok(file) = DesktopFile::from_path(&path) else {
+            continue;
+        };
+        if file.get("Desktop Entry", "Name").is_some() {
+            return Some((path, file));
+        }
+    }
+    None
+}
+
+fn find_bundle_icon(root: &Path, desktop_icon: Option<&str>, name: &str) -> Option<PathBuf> {
+    let slug = util::slugify(name);
+    let mut scored: Vec<(i32, PathBuf)> = Vec::new();
+    for walked in WalkDir::new(root)
+        .max_depth(10)
+        .follow_links(true)
+        .into_iter()
+        .filter_map(Result::ok)
+    {
+        if !walked.file_type().is_file() {
+            continue;
+        }
+        let path = walked.path();
+        let extension = path
+            .extension()
+            .and_then(|ext| ext.to_str())
+            .map(str::to_ascii_lowercase)
+            .unwrap_or_default();
+        let file_name = util::file_name(path);
+        if !matches!(extension.as_str(), "png" | "svg" | "jpg" | "jpeg") && file_name != ".DirIcon"
+        {
+            continue;
+        }
+        let stem = path
+            .file_stem()
+            .map(|stem| stem.to_string_lossy())
+            .unwrap_or_default();
+        let mut score: i32 = 0;
+        if let Some(icon) = desktop_icon
+            && (file_name == icon || stem == icon)
+        {
+            score += 20;
+        }
+        if file_name == ".DirIcon" {
+            score += 12;
+        }
+        if stem.eq_ignore_ascii_case(&slug) {
+            score += 10;
+        }
+        if stem.eq_ignore_ascii_case("icon") {
+            score += 6;
+        }
+        if path
+            .components()
+            .any(|part| part.as_os_str() == "icons" || part.as_os_str() == "pixmaps")
+        {
+            score += 4;
+        }
+        if extension == "svg" {
+            score += 3;
+        }
+        if let Ok(size) = imagesize::size(path) {
+            score += (size.width.min(512) / 32) as i32;
+        }
+        score -= walked.depth() as i32;
+        scored.push((score, path.to_path_buf()));
+    }
+    scored.sort_by_key(|entry| core::cmp::Reverse(entry.0));
+    scored.into_iter().next().map(|(_, path)| path)
+}
+
+fn executable_candidates(root: &Path, name: &str, desktop_exec: Option<&str>) -> Vec<String> {
+    use std::os::unix::fs::PermissionsExt as _;
+
+    let slug = util::slugify(name);
+    let exec_program = desktop_exec.and_then(entry::exec_program);
+    let mut scored: Vec<(i32, String)> = Vec::new();
+    for walked in WalkDir::new(root)
+        .max_depth(8)
+        .follow_links(false)
+        .into_iter()
+        .filter_map(Result::ok)
+    {
+        if !walked.file_type().is_file() {
+            continue;
+        }
+        let path = walked.path();
+        let relative = path.strip_prefix(root).unwrap_or(path);
+        let relative = relative
+            .to_string_lossy()
+            .replace(std::path::MAIN_SEPARATOR, "/");
+        let file_name = util::file_name(path);
+        let stem = path
+            .file_stem()
+            .map(|stem| stem.to_string_lossy().into_owned())
+            .unwrap_or_default();
+        let extension = path
+            .extension()
+            .and_then(|ext| ext.to_str())
+            .map(str::to_ascii_lowercase);
+        if extension.as_deref() == Some("so") || file_name.contains(".so.") {
+            continue;
+        }
+        let mut score: i32 = 0;
+        if util::is_elf(path) {
+            score += 6;
+        }
+        if let Ok(metadata) = path.metadata() {
+            if metadata.permissions().mode() & 0o111 != 0 {
+                score += 4;
+            }
+            if metadata.len() < 512 {
+                score -= 4;
+            }
+        }
+        if relative.starts_with("bin/") || relative.contains("/bin/") {
+            score += 6;
+        }
+        if stem.eq_ignore_ascii_case(&slug) {
+            score += 10;
+        } else if stem.to_ascii_lowercase().contains(&slug) {
+            score += 5;
+        }
+        if let Some(program) = &exec_program
+            && (program == &relative
+                || program == &file_name
+                || program.ends_with(&format!("/{file_name}")))
+        {
+            score += 12;
+        }
+        if extension.is_none() {
+            score += 2;
+        } else if extension.as_deref() == Some("sh") {
+            score += 1;
+        }
+        if relative.split('/').any(|part| {
+            matches!(
+                part,
+                "lib" | "lib32" | "lib64" | "share" | "doc" | "man" | "include"
+            )
+        }) {
+            score -= 10;
+        }
+        let depth = relative.matches('/').count() as i32;
+        score -= depth;
+        if score > 0 {
+            scored.push((score, relative));
+        }
+    }
+    scored.sort_by(|left, right| right.0.cmp(&left.0).then(left.1.cmp(&right.1)));
+    let mut result: Vec<String> = Vec::new();
+    for (_, relative) in scored {
+        if !result.contains(&relative) {
+            result.push(relative);
+        }
+        if result.len() >= 20 {
+            break;
+        }
+    }
+    result
+}
+
+fn directory_size(root: &Path) -> u64 {
+    WalkDir::new(root)
+        .into_iter()
+        .filter_map(Result::ok)
+        .filter(|entry| entry.file_type().is_file())
+        .filter_map(|entry| entry.metadata().ok())
+        .map(|metadata| metadata.len())
+        .sum()
+}
+
+fn unique_id(base: &str, install_root: &Path, sha256: &str) -> String {
+    if !id_taken(base, install_root) {
+        return base.to_owned();
+    }
+    let short = &sha256[..8.min(sha256.len())];
+    let candidate = format!("{base}-{short}");
+    if !id_taken(&candidate, install_root) {
+        return candidate;
+    }
+    format!("{base}-{}", &sha256[..16.min(sha256.len())])
+}
+
+fn id_taken(id: &str, install_root: &Path) -> bool {
+    if install_root.join(id).exists() {
+        return true;
+    }
+    paths::data_dirs().iter().any(|directory| {
+        directory
+            .join("applications")
+            .join(format!("{id}.desktop"))
+            .exists()
+    })
+}
+
+fn install_appimage(
+    resolved: &ResolvedSource,
+    id: &str,
+    payload_dir: &Path,
+) -> Result<(PathBuf, PathBuf), Error> {
+    let executable = payload_dir.join(format!("{id}.AppImage"));
+    std::fs::copy(&resolved.path, &executable)?;
+    set_executable(&executable)?;
+    let bin_link = create_bin_link(id, &executable)?;
+    Ok((executable, bin_link))
+}
+
+fn install_archive(
+    staging: &Staging,
+    analysis: &Analysis,
+    id: &str,
+    payload_dir: &Path,
+) -> Result<(PathBuf, PathBuf), Error> {
+    copy_tree(&staging.root, payload_dir)?;
+    let relative = analysis
+        .executable
+        .as_deref()
+        .ok_or_else(|| Error::InvalidBundle("no executable selected".to_owned()))?;
+    let executable = payload_dir.join(relative);
+    if !executable.starts_with(payload_dir) || !executable.is_file() {
+        return Err(Error::InvalidBundle(format!(
+            "executable is missing: {relative}"
+        )));
+    }
+    set_executable(&executable)?;
+    let bin_link = create_bin_link(id, &executable)?;
+    Ok((executable, bin_link))
+}
+
+fn create_bin_link(id: &str, executable: &Path) -> Result<PathBuf, Error> {
+    let bin_dir = paths::bin_dir();
+    paths::ensure_dir(&bin_dir)?;
+    let link = bin_dir.join(id);
+    if link.exists() || link.is_symlink() {
+        return Err(Error::msg(format!(
+            "binary already exists: {}",
+            link.display()
+        )));
+    }
+    std::os::unix::fs::symlink(executable, &link)?;
+    Ok(link)
+}
+
+fn set_executable(path: &Path) -> Result<(), Error> {
+    use std::os::unix::fs::PermissionsExt as _;
+
+    let mut permissions = std::fs::metadata(path)?.permissions();
+    permissions.set_mode(permissions.mode() | 0o111);
+    std::fs::set_permissions(path, permissions)?;
+    Ok(())
+}
+
+fn copy_tree(from: &Path, to: &Path) -> Result<(), Error> {
+    for walked in WalkDir::new(from)
+        .follow_links(false)
+        .into_iter()
+        .filter_map(Result::ok)
+    {
+        let relative = walked.path().strip_prefix(from).unwrap_or(walked.path());
+        if relative.as_os_str().is_empty() {
+            continue;
+        }
+        let destination = to.join(relative);
+        if walked.file_type().is_dir() {
+            std::fs::create_dir_all(&destination)?;
+        } else if walked.file_type().is_symlink() {
+            if let Some(parent) = destination.parent() {
+                std::fs::create_dir_all(parent)?;
+            }
+            let target = std::fs::read_link(walked.path())?;
+            std::os::unix::fs::symlink(target, &destination)?;
+        } else if walked.file_type().is_file() {
+            if let Some(parent) = destination.parent() {
+                std::fs::create_dir_all(parent)?;
+            }
+            std::fs::copy(walked.path(), &destination)?;
+            if let Ok(metadata) = walked.metadata() {
+                let _ = std::fs::set_permissions(&destination, metadata.permissions());
+            }
+        }
+    }
+    Ok(())
+}
+
+fn install_icon(source: Option<&Path>, id: &str) -> Result<(Vec<PathBuf>, Option<String>), Error> {
+    let Some(source) = source else {
+        return Ok((Vec::new(), None));
+    };
+    let Some(extension) = image_extension(source) else {
+        return Ok((Vec::new(), None));
+    };
+    let size_dir = if extension == "svg" {
+        "scalable".to_owned()
+    } else {
+        match imagesize::size(source) {
+            Ok(size) => nearest_icon_size(size.width.max(size.height)),
+            Err(_) => "256x256".to_owned(),
+        }
+    };
+    let directory = paths::hicolor_dir().join(size_dir).join("apps");
+    paths::ensure_dir(&directory)?;
+    let destination = directory.join(format!("{id}.{extension}"));
+    std::fs::copy(source, &destination)?;
+    Ok((vec![destination], Some(id.to_owned())))
+}
+
+/// Determine an image type from its extension, falling back to magic bytes.
+fn image_extension(path: &Path) -> Option<&'static str> {
+    if let Some(extension) = path.extension().and_then(|ext| ext.to_str()) {
+        match extension.to_ascii_lowercase().as_str() {
+            "png" => return Some("png"),
+            "svg" => return Some("svg"),
+            "jpg" | "jpeg" => return Some("jpg"),
+            _ => {}
+        }
+    }
+    let bytes = std::fs::read(path).ok()?;
+    if bytes.starts_with(b"\x89PNG\r\n\x1a\n") {
+        Some("png")
+    } else if bytes.starts_with(&[0xff, 0xd8, 0xff]) {
+        Some("jpg")
+    } else {
+        let head = &bytes[..bytes.len().min(512)];
+        let text = String::from_utf8_lossy(head);
+        text.contains("<svg").then_some("svg")
+    }
+}
+
+fn nearest_icon_size(pixels: usize) -> String {
+    const SIZES: [usize; 9] = [16, 22, 24, 32, 48, 64, 128, 256, 512];
+    let chosen = SIZES
+        .iter()
+        .copied()
+        .find(|size| *size >= pixels)
+        .unwrap_or(512);
+    format!("{chosen}x{chosen}")
+}
+
+fn write_desktop(
+    analysis: &Analysis,
+    id: &str,
+    bin_link: &Path,
+    icon_name: Option<&str>,
+    executable: &Path,
+) -> Result<PathBuf, Error> {
+    let mut file = analysis.desktop.clone().unwrap_or_default();
+    let binary = bin_link.display().to_string();
+    let mut codes = analysis
+        .desktop_exec
+        .as_deref()
+        .map(entry::field_codes)
+        .unwrap_or_default();
+    if codes.is_empty() && !analysis.mime_types.is_empty() {
+        codes.push("%U".to_owned());
+    }
+    let exec = if codes.is_empty() {
+        entry::quote_exec_arg(&binary)
+    } else {
+        format!("{} {}", entry::quote_exec_arg(&binary), codes.join(" "))
+    };
+
+    file.set("Desktop Entry", "Type", "Application");
+    if analysis.name_overridden || file.get("Desktop Entry", "Name").is_none() {
+        file.set("Desktop Entry", "Name", &analysis.name);
+    }
+    file.set("Desktop Entry", "Exec", &exec);
+    file.set("Desktop Entry", "TryExec", &binary);
+    file.set(
+        "Desktop Entry",
+        "Terminal",
+        if analysis.terminal { "true" } else { "false" },
+    );
+    file.set("Desktop Entry", "X-LAM-Managed", "true");
+    file.remove("Desktop Entry", "NoDisplay");
+    file.remove("Desktop Entry", "Hidden");
+    file.remove("Desktop Entry", "OnlyShowIn");
+    file.remove("Desktop Entry", "NotShowIn");
+    file.remove("Desktop Entry", "DBusActivatable");
+    if let Some(icon) = icon_name {
+        file.set("Desktop Entry", "Icon", icon);
+    }
+    if file.get("Desktop Entry", "Comment").is_none()
+        && let Some(comment) = &analysis.comment
+    {
+        file.set("Desktop Entry", "Comment", comment);
+    }
+    if !analysis.categories.is_empty() {
+        file.set(
+            "Desktop Entry",
+            "Categories",
+            &format!("{};", analysis.categories.join(";")),
+        );
+    }
+    if !analysis.mime_types.is_empty() {
+        file.set(
+            "Desktop Entry",
+            "MimeType",
+            &format!("{};", analysis.mime_types.join(";")),
+        );
+    }
+    if let Some(class) = &analysis.startup_wm_class {
+        file.set("Desktop Entry", "StartupWMClass", class);
+    }
+    if file.get("Desktop Entry", "Path").is_some()
+        && let Some(parent) = executable.parent()
+    {
+        file.set("Desktop Entry", "Path", &parent.display().to_string());
+    }
+
+    let action_groups: Vec<String> = file
+        .group_names()
+        .filter(|group| group.starts_with("Desktop Action "))
+        .map(str::to_owned)
+        .collect();
+    for group in action_groups {
+        if let Some(action_exec) = file.get(&group, "Exec").map(str::to_owned) {
+            file.set(&group, "Exec", &entry::rewrite_exec(&action_exec, &binary));
+        }
+    }
+
+    let applications = paths::applications_dir();
+    paths::ensure_dir(&applications)?;
+    let path = applications.join(format!("{id}.desktop"));
+    std::fs::write(&path, file.render())?;
+    Ok(path)
+}
+
+#[cfg(test)]
+mod tests {
+    use api_types::{
+        InstallOptions,
+        InstallRequest,
+        InstallSource,
+    };
+
+    use super::*;
+
+    fn make_bundle(root: &Path) -> PathBuf {
+        use std::os::unix::fs::PermissionsExt as _;
+
+        let bundle = root.join("bundle/MyApp");
+        std::fs::create_dir_all(bundle.join("bin")).unwrap();
+        let executable = bundle.join("bin/myapp");
+        std::fs::write(&executable, b"\x7fELF\x02\x01\x01\x00fake").unwrap();
+        std::fs::set_permissions(&executable, std::fs::Permissions::from_mode(0o755)).unwrap();
+        std::fs::write(
+            bundle.join("myapp.desktop"),
+            "[Desktop Entry]\nType=Application\nName=My App\nComment=A fixture\nExec=myapp %U\nIcon=myapp\nCategories=Utility;\nMimeType=x-scheme-handler/myapp;\n",
+        )
+        .unwrap();
+        std::fs::write(
+            bundle.join("myapp.svg"),
+            "<svg xmlns=\"http://www.w3.org/2000/svg\"/>",
+        )
+        .unwrap();
+
+        let archive_path = root.join("MyApp.tar.gz");
+        let file = std::fs::File::create(&archive_path).unwrap();
+        let encoder = flate2::write::GzEncoder::new(file, flate2::Compression::default());
+        let mut builder = tar::Builder::new(encoder);
+        builder.append_dir_all("MyApp", &bundle).unwrap();
+        builder.finish().unwrap();
+        archive_path
+    }
+
+    #[test]
+    fn installs_and_removes_archive_bundle() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path();
+        let home = root.join("home");
+        let data = home.join(".local/share");
+        let config = home.join(".config");
+        let cache = home.join(".cache");
+        std::fs::create_dir_all(&data).unwrap();
+        let archive = make_bundle(root);
+        let install_root = home.join(".local/opt");
+
+        let home = home.to_str().unwrap().to_owned();
+        let data = data.to_str().unwrap().to_owned();
+        let config = config.to_str().unwrap().to_owned();
+        let cache = cache.to_str().unwrap().to_owned();
+
+        temp_env::with_vars(
+            [
+                ("HOME", Some(home.as_str())),
+                ("XDG_DATA_HOME", Some(data.as_str())),
+                ("XDG_CONFIG_HOME", Some(config.as_str())),
+                ("XDG_CACHE_HOME", Some(cache.as_str())),
+            ],
+            || {
+                let request = InstallRequest {
+                    source: InstallSource::File(archive.display().to_string()),
+                    options: InstallOptions::default(),
+                };
+                let info = install(&install_root, None, request).unwrap();
+                assert_eq!(info.name, "My App");
+                assert!(info.managed);
+
+                let manifest = crate::registry::find(&install_root, &info.id).unwrap();
+                assert!(manifest.executable.is_file());
+                assert!(manifest.desktop_file.is_file());
+                assert!(manifest.bin_link.is_symlink());
+                assert!(!manifest.icon_files.is_empty());
+
+                let desktop = std::fs::read_to_string(&manifest.desktop_file).unwrap();
+                assert!(desktop.contains("X-LAM-Managed=true"));
+                assert!(desktop.contains(&format!("Icon={}", info.id)));
+                assert!(desktop.contains(&manifest.bin_link.display().to_string()));
+                assert!(desktop.contains("MimeType=x-scheme-handler/myapp;"));
+
+                crate::registry::remove(&manifest, &install_root).unwrap();
+                assert!(!install_root.join(&info.id).exists());
+                assert!(!manifest.desktop_file.exists());
+                assert!(!manifest.bin_link.exists());
+            },
+        );
+    }
+}
