@@ -108,9 +108,8 @@ impl InstallForm {
 pub fn InstallDialog(
     open: RwSignal<bool>,
     locale: ReadSignal<Locale>,
-    apps: ReadSignal<Vec<AppInfo>>,
-    set_apps: WriteSignal<Vec<AppInfo>>,
-    set_error: WriteSignal<Option<String>>,
+    apps: RwSignal<Vec<AppInfo>>,
+    reload_apps: Callback<()>,
 ) -> impl IntoView {
     let (mode, set_mode) = signal(InstallMode::File);
     let (file_path, set_file_path) = signal(Option::<String>::None);
@@ -219,11 +218,16 @@ pub fn InstallDialog(
                 options,
             };
             match api::install_app(&request).await {
-                Ok(_) => {
-                    match api::list_apps().await {
-                        Ok(list) => set_apps.set(list),
-                        Err(error) => set_error.set(Some(error)),
-                    }
+                Ok(installed) => {
+                    apps.update(|list| {
+                        if let Some(existing) = list.iter_mut().find(|a| a.id == installed.id) {
+                            *existing = installed;
+                        } else {
+                            list.push(installed);
+                        }
+                        list.sort_by_key(|a| a.name.to_lowercase());
+                    });
+                    reload_apps.run(());
                     clear_inspection();
                     open.set(false);
                 }

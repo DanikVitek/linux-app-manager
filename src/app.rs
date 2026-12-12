@@ -7,11 +7,9 @@ use api_types::{
     AppInfo,
     AppSource,
     Settings,
+    UpdateAppRequest,
 };
-use leptos::either::{
-    Either,
-    either,
-};
+use leptos::either::either;
 use leptos::prelude::*;
 use leptos::task::spawn_local;
 
@@ -36,6 +34,13 @@ enum Section {
     Settings,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ActiveView {
+    List,
+    System,
+    Settings,
+}
+
 #[component]
 pub fn App() -> impl IntoView {
     let apps = RwSignal::new(Vec::<AppInfo>::new());
@@ -43,21 +48,90 @@ pub fn App() -> impl IntoView {
     let locale = RwSignal::new(Locale::EnUs);
     let (query, set_query) = signal(String::new());
     let (section, set_section) = signal(Section::Installed);
-    let (selected, set_selected) = signal(Option::<AppInfo>::None);
+    let selected_id = RwSignal::new(Option::<Box<str>>::None);
     let (category_filter, set_category_filter) = signal(Option::<String>::None);
     let (locations, set_locations) = signal(Vec::<(String, String)>::new());
     let install_open = RwSignal::new(false);
     let edit_target = RwSignal::new(Option::<AppInfo>::None);
+    let busy_app = RwSignal::new(Option::<Box<str>>::None);
     let error = RwSignal::new(Option::<String>::None);
 
-    let reload_apps = move || {
+    let reload_apps = Callback::new(move |()| {
         spawn_local(async move {
             match api::list_apps().await {
-                Ok(list) => apps.set(list),
+                Ok(list) => {
+                    if apps.with_untracked(|current| current != &list) {
+                        apps.set(list);
+                    }
+                }
                 Err(message) => error.set(Some(message)),
             }
         });
-    };
+    });
+
+    let reload_locations = Callback::new(move |()| {
+        spawn_local(async move {
+            match api::get_locations().await {
+                Ok(found) => set_locations.set(found),
+                Err(message) => error.set(Some(message)),
+            }
+        });
+    });
+
+    let on_settings_saved = Callback::new(move |()| {
+        reload_apps.run(());
+        reload_locations.run(());
+    });
+
+    let on_uninstall = Callback::new(move |id: Box<str>| {
+        if busy_app.get_untracked().is_some() {
+            return;
+        }
+        busy_app.set(Some(id.clone()));
+        spawn_local(async move {
+            match api::uninstall_app(&id).await {
+                Ok(()) => {
+                    apps.update(|list| list.retain(|app| app.id != id));
+                    if selected_id
+                        .get_untracked()
+                        .as_deref()
+                        .is_some_and(|cur| cur == id.as_ref())
+                    {
+                        selected_id.set(None);
+                    }
+                    reload_apps.run(());
+                }
+                Err(message) => error.set(Some(message)),
+            }
+            busy_app.set(None);
+        });
+    });
+
+    let on_rename_binary = Callback::new(move |id: Box<str>| {
+        if busy_app.get_untracked().is_some() {
+            return;
+        }
+        busy_app.set(Some(id.clone()));
+        spawn_local(async move {
+            let request = UpdateAppRequest {
+                id: id.clone(),
+                rename_binary: true,
+                ..Default::default()
+            };
+            match api::update_app(&request).await {
+                Ok(updated) => {
+                    apps.update(|list| {
+                        if let Some(existing) = list.iter_mut().find(|app| app.id == id) {
+                            *existing = updated;
+                        }
+                    });
+                    reload_apps.run(());
+                }
+                Err(message) => error.set(Some(message)),
+            }
+            busy_app.set(None);
+        });
+    });
 
     Effect::new(move |_| {
         spawn_local(async move {
@@ -74,12 +148,20 @@ pub fn App() -> impl IntoView {
                 }
                 Err(message) => error.set(Some(message)),
             }
-            reload_apps();
-            match api::get_locations().await {
-                Ok(found) => set_locations.set(found),
-                Err(message) => error.set(Some(message)),
-            }
+            reload_apps.run(());
+            reload_locations.run(());
         });
+    });
+
+    let selected = Memo::new(move |_| {
+        let id = selected_id.get()?;
+        apps.get().into_iter().find(|app| app.id == id)
+    });
+
+    let active_view = Memo::new(move |_| match section.get() {
+        Section::Settings => ActiveView::Settings,
+        Section::System => ActiveView::System,
+        Section::Installed | Section::Managed => ActiveView::List,
     });
 
     let filtered = Memo::new(move |_| {
@@ -120,7 +202,10 @@ pub fn App() -> impl IntoView {
                 groups.entry(category).or_default().push(app);
             }
         } else {
-            groups.insert("".into(), filtered.get());
+            let items = filtered.get();
+            if !items.is_empty() {
+                groups.insert("".into(), items);
+            }
         }
         groups
     });
@@ -135,19 +220,33 @@ pub fn App() -> impl IntoView {
         found
     });
 
+    Effect::new(move |_| {
+        let available = category_options.get();
+        if let Some(current) = category_filter.get_untracked()
+            && !available.contains(current.as_str())
+        {
+            set_category_filter.set(None);
+        }
+    });
+
     let nav_button = move |target: Section, key: &'static str| {
         view! {
             <button
                 class="nav-item"
                 class:active=move || section.get() == target
-                on:click=move |_| set_section.set(target)
+                on:click=move |_| {
+                    set_section.set(target);
+                    if matches!(target, Section::Installed | Section::Managed) {
+                        reload_apps.run(());
+                    }
+                }
             >
                 {move || t(locale.get(), key)}
             </button>
         }
     };
 
-    let show_list = move || matches!(section.get(), Section::Installed | Section::Managed);
+    let show_list = move || active_view.get() == ActiveView::List;
 
     view! {
         <div class="shell">
@@ -231,9 +330,9 @@ pub fn App() -> impl IntoView {
                                             set_query.set(event_target_value(&event))
                                         }
                                     />
-                                    <button on:click=move |_| reload_apps()>
-                                        {move || t(locale.get(), "common.refresh")}
-                                    </button>
+                                    <button on:click=move |_| {
+                                        reload_apps.run(())
+                                    }>{move || t(locale.get(), "common.refresh")}</button>
                                 }
                             })
                     }}
@@ -241,57 +340,84 @@ pub fn App() -> impl IntoView {
 
                 {move || {
                     either!(
-                        section.get(),
-                        Section::Settings => view! {
+                        active_view.get(),
+                        ActiveView::Settings => view! {
                             <SettingsPanel
                                 locale=locale
                                 settings=settings
                                 locations=locations
+                                on_saved=on_settings_saved
                                 set_error=error.write_only()
                             />
                         },
-                        Section::System => view! {
+                        ActiveView::System => view! {
                             <SystemPackages locale=locale.read_only() set_error=error.write_only() />
                         },
-                        _ => view! {
+                        ActiveView::List => view! {
                             <div class="app-groups">
-                                {move || {
-                                    let current_locale = locale.get();
-                                    let groups = grouped.get();
-                                    if groups.is_empty() {
-                                        return Either::Left(view! {
-                                            <p class="empty">{t(current_locale, "list.empty")}</p>
-                                        });
+                                <Show
+                                    when=move || !grouped.with(BTreeMap::is_empty)
+                                    fallback=move || {
+                                        view! {
+                                            <p class="empty">{move || t(locale.get(), "list.empty")}</p>
+                                        }
                                     }
-                                    let either_right = groups
-                                        .into_iter()
-                                        .map(|(category, items)| {
-                                            let label = if category.is_empty() {
-                                                ""
-                                            } else {
-                                                t(current_locale, &format!("category.{category}"))
-                                            };
-                                            let show_header = !label.is_empty();
+                                >
+                                    <For
+                                        each=move || {
+                                            grouped.with(|map| map.keys().cloned().collect::<Vec<_>>())
+                                        }
+                                        key=|category| category.clone()
+                                        let:category
+                                    >
+                                        {
+                                            let cat_for_items = category.clone();
+                                            let cat_for_label = category.clone();
+                                            let show_header = !category.is_empty();
                                             view! {
                                                 <section class="app-group">
                                                     {show_header
                                                         .then(|| {
-                                                            view! { <h2 class="group-title">{label}</h2> }
-                                                        })} <div class="app-list">
+                                                            view! {
+                                                                <h2 class="group-title">
+                                                                    {move || {
+                                                                        t(locale.get(), &format!("category.{cat_for_label}"))
+                                                                    }}
+                                                                </h2>
+                                                            }
+                                                        })}
+                                                    <div class="app-list">
                                                         <For
-                                                            each=move || items.clone()
-                                                            key=|app| app.id.clone()
+                                                            each=move || {
+                                                                grouped.with(|map| {
+                                                                    map.get(&cat_for_items).cloned().unwrap_or_default()
+                                                                })
+                                                            }
+                                                            key=|app| {
+                                                                (
+                                                                    app.id.clone(),
+                                                                    app.name.clone(),
+                                                                    app.comment.clone(),
+                                                                    app.generic_name.clone(),
+                                                                    app.version.clone(),
+                                                                    app.icon.clone(),
+                                                                    app.managed,
+                                                                )
+                                                            }
                                                             let:app
                                                         >
-                                                            <AppRow app=app set_selected=set_selected locale=locale.read_only() />
+                                                            <AppRow
+                                                                app=app
+                                                                selected_id=selected_id
+                                                                locale=locale.read_only()
+                                                            />
                                                         </For>
                                                     </div>
                                                 </section>
                                             }
-                                        })
-                                        .collect_view();
-                                    Either::Right(either_right)
-                                }}
+                                        }
+                                    </For>
+                                </Show>
                             </div>
                         },
                     )
@@ -305,8 +431,10 @@ pub fn App() -> impl IntoView {
                                 <DetailsPanel
                                     app=app
                                     locale=locale.read_only()
-                                    set_selected=set_selected
-                                    set_apps=apps.write_only()
+                                    selected_id=selected_id
+                                    busy_app=busy_app.read_only()
+                                    on_uninstall=on_uninstall
+                                    on_rename_binary=on_rename_binary
                                     set_error=error.write_only()
                                     edit_target=edit_target
                                 />
@@ -331,18 +459,16 @@ pub fn App() -> impl IntoView {
             <InstallDialog
                 open=install_open
                 locale=locale.read_only()
-                apps=apps.read_only()
-                set_apps=apps.write_only()
-                set_error=error.write_only()
+                apps=apps
+                reload_apps=reload_apps
             />
 
             <EditAppDialog
                 target=edit_target
                 locale=locale.read_only()
-                apps=apps.read_only()
-                set_apps=apps.write_only()
-                set_selected=set_selected
-                set_error=error.write_only()
+                apps=apps
+                selected_id=selected_id
+                reload_apps=reload_apps
             />
         </div>
     }
@@ -351,9 +477,10 @@ pub fn App() -> impl IntoView {
 #[component]
 fn AppRow(
     app: AppInfo,
-    set_selected: WriteSignal<Option<AppInfo>>,
+    selected_id: RwSignal<Option<Box<str>>>,
     locale: ReadSignal<Locale>,
 ) -> impl IntoView {
+    let id = app.id.clone();
     let name = app.name.clone();
     let subtitle = app
         .comment
@@ -366,7 +493,7 @@ fn AppRow(
     let initials = format::initials(&name);
 
     view! {
-        <button class="app-row" on:click=move |_| set_selected.set(Some(app.clone()))>
+        <button class="app-row" on:click=move |_| selected_id.set(Some(id.clone()))>
             <span class="app-icon">
                 {match icon {
                     Some(source) => view! { <img src=source.to_string() alt="" /> }.into_any(),
@@ -397,8 +524,10 @@ fn AppRow(
 fn DetailsPanel(
     app: AppInfo,
     locale: ReadSignal<Locale>,
-    set_selected: WriteSignal<Option<AppInfo>>,
-    set_apps: WriteSignal<Vec<AppInfo>>,
+    selected_id: RwSignal<Option<Box<str>>>,
+    busy_app: ReadSignal<Option<Box<str>>>,
+    on_uninstall: Callback<Box<str>>,
+    on_rename_binary: Callback<Box<str>>,
     set_error: WriteSignal<Option<String>>,
     edit_target: RwSignal<Option<AppInfo>>,
 ) -> impl IntoView {
@@ -425,7 +554,26 @@ fn DetailsPanel(
     };
     let mime_types = app.mime_types.clone();
     let managed = app.managed;
+    let mismatched_bin = managed
+        .then(|| {
+            app.bin_link
+                .as_deref()
+                .and_then(|path| path.rsplit('/').next())
+                .filter(|bin_name| !bin_name.is_empty() && *bin_name != id.as_ref())
+                .map(|bin_name| format!("{bin_name} → {id}"))
+        })
+        .flatten();
+    let busy_id = id.clone();
+    let is_busy = Memo::new(move |_| {
+        busy_app
+            .get()
+            .as_deref()
+            .is_some_and(|active| active == busy_id.as_ref())
+    });
     let uninstall_id = id.clone();
+    let rename_bin_id = id.clone();
+    let setting_mime = RwSignal::new(Option::<Box<str>>::None);
+    let default_set_mime = RwSignal::new(Option::<Box<str>>::None);
 
     view! {
         <aside class="details">
@@ -434,7 +582,7 @@ fn DetailsPanel(
                     {icon.map(|source| view! { <img src=source.to_string() alt="" /> })}
                     <h2>{name.to_string()}</h2>
                 </div>
-                <button class="icon-button" on:click=move |_| set_selected.set(None)>
+                <button class="icon-button" on:click=move |_| selected_id.set(None)>
                     "×"
                 </button>
             </header>
@@ -465,20 +613,47 @@ fn DetailsPanel(
                         .map(|mime| {
                             let handler_id = id.clone();
                             let handler_mime = mime.clone();
+                            let busy_mime = mime.clone();
+                            let done_mime = mime.clone();
                             view! {
                                 <div class="mime-row">
                                     <span class="mono">{mime.to_string()}</span>
-                                    <button on:click=move |_| {
-                                        let id = handler_id.clone();
-                                        let mime = handler_mime.clone();
-                                        spawn_local(async move {
-                                            if let Err(message) = api::set_default_handler(&id, &mime)
-                                                .await
+                                    <button
+                                        disabled=move || {
+                                            setting_mime
+                                                .get()
+                                                .as_deref()
+                                                .is_some_and(|cur| cur == busy_mime.as_ref())
+                                        }
+                                        on:click=move |_| {
+                                            let id = handler_id.clone();
+                                            let mime = handler_mime.clone();
+                                            setting_mime.set(Some(mime.clone()));
+                                            spawn_local(async move {
+                                                match api::set_default_handler(&id, &mime).await {
+                                                    Ok(()) => {
+                                                        default_set_mime.set(Some(mime));
+                                                    }
+                                                    Err(message) => {
+                                                        set_error.set(Some(message));
+                                                    }
+                                                }
+                                                setting_mime.set(None);
+                                            });
+                                        }
+                                    >
+                                        {move || {
+                                            if default_set_mime
+                                                .get()
+                                                .as_deref()
+                                                .is_some_and(|cur| cur == done_mime.as_ref())
                                             {
-                                                set_error.set(Some(message));
+                                                t(locale.get(), "details.defaultSet")
+                                            } else {
+                                                t(locale.get(), "details.setDefault")
                                             }
-                                        });
-                                    }>{move || t(locale.get(), "details.setDefault")}</button>
+                                        }}
+                                    </button>
                                 </div>
                             }
                         })
@@ -488,29 +663,31 @@ fn DetailsPanel(
             </div>
 
             <div class="details-actions">
-                <button on:click=move |_| {
-                    edit_target.set(Some(app_for_edit.clone()))
-                }>{move || t(locale.get(), "details.edit")}</button>
+                <button
+                    disabled=move || is_busy.get()
+                    on:click=move |_| edit_target.set(Some(app_for_edit.clone()))
+                >
+                    {move || t(locale.get(), "details.edit")}
+                </button>
+                {mismatched_bin
+                    .map(|arrow| {
+                        view! {
+                            <button
+                                title=arrow
+                                disabled=move || is_busy.get()
+                                on:click=move |_| on_rename_binary.run(rename_bin_id.clone())
+                            >
+                                {move || t(locale.get(), "details.renameBinary")}
+                            </button>
+                        }
+                    })}
                 {managed
                     .then(|| {
                         view! {
                             <button
                                 class="danger"
-                                on:click=move |_| {
-                                    let id = uninstall_id.clone();
-                                    spawn_local(async move {
-                                        match api::uninstall_app(&id).await {
-                                            Ok(()) => {
-                                                set_selected.set(None);
-                                                match api::list_apps().await {
-                                                    Ok(list) => set_apps.set(list),
-                                                    Err(message) => set_error.set(Some(message)),
-                                                }
-                                            }
-                                            Err(message) => set_error.set(Some(message)),
-                                        }
-                                    });
-                                }
+                                disabled=move || is_busy.get()
+                                on:click=move |_| on_uninstall.run(uninstall_id.clone())
                             >
                                 {move || t(locale.get(), "details.uninstall")}
                             </button>

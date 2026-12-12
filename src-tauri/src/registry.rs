@@ -92,25 +92,29 @@ pub fn find(install_root: &Path, id: &str) -> Option<Manifest> {
 
 /// Remove every artifact recorded in a manifest.
 pub fn remove(manifest: &Manifest, install_root: &Path) -> Result<(), Error> {
-    remove_under(&manifest.bin_link, &paths::bin_dir());
-    remove_under(&manifest.desktop_file, &paths::applications_dir());
+    remove_under(&manifest.bin_link, &paths::bin_dir())?;
+    remove_under(&manifest.desktop_file, &paths::applications_dir())?;
     for icon in &manifest.icon_files {
-        remove_under(icon, &paths::hicolor_dir());
+        remove_under(icon, &paths::hicolor_dir())?;
     }
     if let Some(parent) = manifest.desktop_file.parent() {
         update_desktop_database(parent);
     }
-    if manifest.payload_dir.starts_with(install_root) {
+    if manifest.payload_dir.starts_with(install_root) && manifest.payload_dir.exists() {
         std::fs::remove_dir_all(&manifest.payload_dir)?;
     }
     Ok(())
 }
 
-fn remove_under(path: &Path, root: &Path) -> bool {
+fn remove_under(path: &Path, root: &Path) -> Result<(), Error> {
     if path.starts_with(root) && (path.is_file() || path.is_symlink()) {
-        std::fs::remove_file(path).is_ok()
+        match std::fs::remove_file(path) {
+            Ok(()) => Ok(()),
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(()),
+            Err(err) => Err(err.into()),
+        }
     } else {
-        false
+        Ok(())
     }
 }
 

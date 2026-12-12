@@ -291,6 +291,7 @@ pub fn install(
             _ => ManifestSource::Archive,
         };
         let icon = icon_name.as_deref().and_then(resolve_icon_data);
+        let bin_link_str: Box<str> = bin_link.display().to_string().into();
         let manifest = Manifest {
             id: id.clone().into(),
             name: name.clone(),
@@ -323,11 +324,12 @@ pub fn install(
                 _ => AppSource::ManagedArchive,
             },
             version,
-            executable: Some(executable.display().to_string().into()),
+            executable: Some(bin_link_str.clone()),
             mime_types,
             terminal,
             startup_wm_class,
             desktop_file: Some(desktop_file.display().to_string().into()),
+            bin_link: Some(bin_link_str),
             managed: true,
             can_rename: true,
         })

@@ -126,11 +126,17 @@ const EN_US: &[(&str, &str)] = &[
     ("details.noMime", "No MIME types or URI schemes declared"),
     ("details.uninstall", "Uninstall"),
     ("details.edit", "Edit properties"),
+    ("details.renameBinary", "Rename binary to match .desktop"),
     ("details.setDefault", "Set as default"),
+    ("details.defaultSet", "Set"),
     ("details.managed", "Managed"),
     ("details.categories", "Categories"),
     ("edit.title", "Edit application"),
     ("edit.desktopFileName", "Desktop file name"),
+    (
+        "edit.renameBinary",
+        "Rename binary link to match .desktop file",
+    ),
     ("edit.nameRequired", "Application name must not be empty"),
     (
         "edit.desktopIdInvalid",
@@ -285,11 +291,20 @@ const UK_UA: &[(&str, &str)] = &[
     ("details.noMime", "Типи MIME або схеми URI не вказані"),
     ("details.uninstall", "Видалити"),
     ("details.edit", "Редагувати властивості"),
+    (
+        "details.renameBinary",
+        "Перейменувати бінарник відповідно до .desktop",
+    ),
     ("details.setDefault", "Зробити типовим"),
+    ("details.defaultSet", "Встановлено"),
     ("details.managed", "Керований"),
     ("details.categories", "Категорії"),
     ("edit.title", "Редагувати застосунок"),
     ("edit.desktopFileName", "Назва файлу .desktop"),
+    (
+        "edit.renameBinary",
+        "Перейменувати посилання на виконуваний файл відповідно до .desktop",
+    ),
     (
         "edit.nameRequired",
         "Назва застосунку не може бути порожньою",

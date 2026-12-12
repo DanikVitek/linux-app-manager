@@ -68,11 +68,22 @@ pub async fn inspect_install(
 #[tauri::command]
 pub async fn install_app(app: AppHandle, request: InstallRequest) -> Result<AppInfo, CommandError> {
     let (install_root, locale) = context(&app)?;
+    let previous_icon = request
+        .options
+        .update_target
+        .as_deref()
+        .and_then(|target| crate::registry::find(&install_root, target))
+        .and_then(|manifest| manifest.icon_name);
     let info =
         run_blocking(move || install::install(&install_root, locale.as_deref(), request)).await?;
-    if let Some(icon_name) = info.icon_name.as_deref() {
-        app.state::<AppState>().invalidate_icon(icon_name);
+    let state = app.state::<AppState>();
+    if let Some(icon_name) = previous_icon.as_deref() {
+        state.invalidate_icon(icon_name);
     }
+    if let Some(icon_name) = info.icon_name.as_deref() {
+        state.invalidate_icon(icon_name);
+    }
+    state.invalidate_icon(&info.id);
     Ok(info)
 }
 

@@ -28,6 +28,7 @@ use crate::{
 #[derive(Debug, Clone, Default)]
 struct EditForm {
     desktop_id: String,
+    rename_binary: bool,
     name: String,
     version: String,
     generic_name: String,
@@ -43,6 +44,7 @@ impl EditForm {
     fn from_app(app: &AppInfo) -> Self {
         Self {
             desktop_id: app.id.to_string(),
+            rename_binary: false,
             name: app.name.to_string(),
             version: app.version.as_deref().unwrap_or_default().to_owned(),
             generic_name: app.generic_name.as_deref().unwrap_or_default().to_owned(),
@@ -116,6 +118,7 @@ impl EditForm {
                 &self.startup_wm_class,
                 original.startup_wm_class.as_deref(),
             ),
+            rename_binary: original.managed && self.rename_binary,
         }
     }
 }
@@ -125,10 +128,9 @@ impl EditForm {
 pub fn EditAppDialog(
     target: RwSignal<Option<AppInfo>>,
     locale: ReadSignal<Locale>,
-    apps: ReadSignal<Vec<AppInfo>>,
-    set_apps: WriteSignal<Vec<AppInfo>>,
-    set_selected: WriteSignal<Option<AppInfo>>,
-    set_error: WriteSignal<Option<String>>,
+    apps: RwSignal<Vec<AppInfo>>,
+    selected_id: RwSignal<Option<Box<str>>>,
+    reload_apps: Callback<()>,
 ) -> impl IntoView {
     let form = RwSignal::new(EditForm::default());
     let categories = RwSignal::new(IndexSet::<Box<str>>::new());
@@ -191,15 +193,22 @@ pub fn EditAppDialog(
             categories.get_untracked(),
             mime_types.get_untracked(),
         );
+        let original_id = original.id.clone();
         set_busy.set(true);
         spawn_local(async move {
             match api::update_app(&request).await {
                 Ok(updated) => {
-                    set_selected.set(Some(updated));
-                    match api::list_apps().await {
-                        Ok(list) => set_apps.set(list),
-                        Err(error) => set_error.set(Some(error)),
-                    }
+                    let next_id = updated.id.clone();
+                    apps.update(|list| {
+                        if let Some(existing) = list.iter_mut().find(|a| a.id == original_id) {
+                            *existing = updated;
+                        } else {
+                            list.push(updated);
+                        }
+                        list.sort_by_key(|a| a.name.to_lowercase());
+                    });
+                    selected_id.set(Some(next_id));
+                    reload_apps.run(());
                     close();
                 }
                 Err(error) => set_local_error.set(Some(error)),
@@ -215,9 +224,17 @@ pub fn EditAppDialog(
                 .map(|app| {
                     let existing_icon = app.icon.clone();
                     let can_rename = app.can_rename;
+                    let managed = app.managed;
+                    let current_bin_name = app
+                        .bin_link
+                        .as_deref()
+                        .and_then(|path| path.rsplit('/').next())
+                        .filter(|name| !name.is_empty())
+                        .map(str::to_owned);
                     let fallback_name = app.name.clone();
                     let fallback_icon_name = app.name.clone();
                     let original_id = app.id.to_string();
+                    let original_id_for_bin = original_id.clone();
 
                     view! {
                         <div class="modal-backdrop" on:click=move |_| close()>
@@ -375,6 +392,43 @@ pub fn EditAppDialog(
                                                             <p class="field-note muted">
                                                                 {move || { t(locale.get(), "edit.systemEntryNote") }}
                                                             </p>
+                                                        }
+                                                    })}
+                                                {managed
+                                                    .then(|| {
+                                                        let current_bin_name = current_bin_name.clone();
+                                                        let original_id_for_bin = original_id_for_bin.clone();
+                                                        move || {
+                                                            let bin_name = current_bin_name.as_deref()?;
+                                                            let target_id = form
+                                                                .with(|f| {
+                                                                    sanitize_desktop_id(&f.desktop_id)
+                                                                        .map(|s| s.to_string())
+                                                                        .unwrap_or_else(|| { original_id_for_bin.clone() })
+                                                                });
+                                                            let differs = bin_name != target_id;
+                                                            let checked = form.with(|f| f.rename_binary);
+                                                            (differs || checked)
+                                                                .then(|| {
+                                                                    let arrow = format!("({bin_name} → {target_id})");
+                                                                    view! {
+                                                                        <label class="field-check">
+                                                                            <input
+                                                                                type="checkbox"
+                                                                                prop:checked=move || { form.with(|f| f.rename_binary) }
+                                                                                on:change=move |event| {
+                                                                                    form.update(|f| {
+                                                                                        f.rename_binary = event_target_checked(&event)
+                                                                                    })
+                                                                                }
+                                                                            />
+                                                                            <span>
+                                                                                {move || t(locale.get(), "edit.renameBinary")} " "
+                                                                                <span class="mono muted">{arrow}</span>
+                                                                            </span>
+                                                                        </label>
+                                                                    }
+                                                                })
                                                         }
                                                     })}
                                             </dd>

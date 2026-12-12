@@ -241,6 +241,9 @@ pub struct AppInfo {
     pub terminal: bool,
     pub startup_wm_class: Option<Box<str>>,
     pub desktop_file: Option<Box<str>>,
+    /// Path to the managed binary symlink in `~/.local/bin`, if managed.
+    #[serde(default)]
+    pub bin_link: Option<Box<str>>,
     /// Whether this application was installed by the app manager.
     pub managed: bool,
     /// Whether this application's `.desktop` file can be renamed directly.
@@ -397,6 +400,9 @@ pub struct UpdateAppRequest {
     pub terminal: Option<bool>,
     /// New `StartupWMClass`; `Some("")` clears it.
     pub startup_wm_class: Option<Box<str>>,
+    /// Explicitly rename the managed binary symlink (and AppImage payload) to match the desktop id.
+    #[serde(default)]
+    pub rename_binary: bool,
 }
 
 /// User preferences.

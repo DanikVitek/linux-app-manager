@@ -16,6 +16,7 @@ pub fn SettingsPanel(
     locale: RwSignal<Locale>,
     settings: RwSignal<Settings>,
     locations: ReadSignal<Vec<(String, String)>>,
+    on_saved: Callback<()>,
     set_error: WriteSignal<Option<String>>,
 ) -> impl IntoView {
     let (root, set_root) = signal(String::new());
@@ -46,6 +47,7 @@ pub fn SettingsPanel(
                 Ok(stored) => {
                     settings.set(stored);
                     set_saved.set(true);
+                    on_saved.run(());
                 }
                 Err(error) => set_error.set(Some(error)),
             }
@@ -62,7 +64,10 @@ pub fn SettingsPanel(
                     type="text"
                     placeholder=move || t(locale.get(), "settings.installRootHint")
                     prop:value=move || root.get()
-                    on:input=move |event| set_root.set(event_target_value(&event))
+                    on:input=move |event| {
+                        set_saved.set(false);
+                        set_root.set(event_target_value(&event));
+                    }
                 />
             </label>
 
@@ -71,7 +76,8 @@ pub fn SettingsPanel(
                 <select
                     prop:value=move || locale.get().tag()
                     on:change=move |event| {
-                        locale.set(Locale::from_tag(&event_target_value(&event)))
+                        set_saved.set(false);
+                        locale.set(Locale::from_tag(&event_target_value(&event)));
                     }
                 >
                     <For each=Locale::all key=|option| option.tag() let:option>
@@ -84,7 +90,10 @@ pub fn SettingsPanel(
                 <input
                     type="checkbox"
                     prop:checked=move || group.get()
-                    on:change=move |event| set_group.set(event_target_checked(&event))
+                    on:change=move |event| {
+                        set_saved.set(false);
+                        set_group.set(event_target_checked(&event));
+                    }
                 />
                 <span>{move || t(locale.get(), "settings.groupCategories")}</span>
             </label>
@@ -93,7 +102,10 @@ pub fn SettingsPanel(
                 <input
                     type="checkbox"
                     prop:checked=move || hidden.get()
-                    on:change=move |event| set_hidden.set(event_target_checked(&event))
+                    on:change=move |event| {
+                        set_saved.set(false);
+                        set_hidden.set(event_target_checked(&event));
+                    }
                 />
                 <span>{move || t(locale.get(), "settings.showHidden")}</span>
             </label>
