@@ -13,6 +13,7 @@ use crate::components::category_picker::{
     CategoryTagPicker,
     collect_known_categories,
 };
+use crate::components::mime_picker::MimeTypeEditor;
 use crate::i18n::{
     Locale,
     t,
@@ -33,7 +34,6 @@ struct EditForm {
     icon_path: String,
     icon_preview: Option<Box<str>>,
     icon_name: String,
-    mime_types: String,
     terminal: bool,
     startup_wm_class: String,
 }
@@ -49,7 +49,6 @@ impl EditForm {
             icon_path: String::new(),
             icon_preview: None,
             icon_name: app.icon_name.as_deref().unwrap_or_default().to_owned(),
-            mime_types: join_list(&app.mime_types),
             terminal: app.terminal,
             startup_wm_class: app
                 .startup_wm_class
@@ -59,7 +58,12 @@ impl EditForm {
         }
     }
 
-    fn into_request(self, original: &AppInfo, categories: Vec<Box<str>>) -> UpdateAppRequest {
+    fn into_request(
+        self,
+        original: &AppInfo,
+        categories: Vec<Box<str>>,
+        mime_types: Vec<Box<str>>,
+    ) -> UpdateAppRequest {
         let desktop_id = if original.can_rename {
             let trimmed = self.desktop_id.trim();
             if trimmed == original.id.as_ref() {
@@ -76,7 +80,6 @@ impl EditForm {
             (trimmed != original.name.as_ref()).then(|| Box::from(trimmed))
         };
 
-        let mime_types = parse_list(&self.mime_types);
         let original_cats = if original.desktop_categories.is_empty() {
             &original.categories
         } else {
@@ -128,6 +131,7 @@ pub fn EditAppDialog(
 ) -> impl IntoView {
     let form = RwSignal::new(EditForm::default());
     let categories = RwSignal::new(Vec::<Box<str>>::new());
+    let mime_types = RwSignal::new(Vec::<Box<str>>::new());
     let cat_menu_open = RwSignal::new(false);
     let (busy, set_busy) = signal(false);
     let (local_error, set_local_error) = signal(Option::<String>::None);
@@ -144,6 +148,7 @@ pub fn EditAppDialog(
                 app.desktop_categories
             };
             categories.set(initial_cats);
+            mime_types.set(app.mime_types);
             cat_menu_open.set(false);
             set_local_error.set(None);
         }
@@ -180,7 +185,11 @@ pub fn EditAppDialog(
             ));
             return;
         }
-        let request = current.into_request(&original, categories.get_untracked());
+        let request = current.into_request(
+            &original,
+            categories.get_untracked(),
+            mime_types.get_untracked(),
+        );
         set_busy.set(true);
         spawn_local(async move {
             match api::update_app(&request).await {
@@ -240,8 +249,7 @@ pub fn EditAppDialog(
                                                     </p>
                                                 }
                                             })
-                                    }}
-                                    <section class="preview">
+                                    }} <section class="preview">
                                         <div class="preview-head">
                                             <span class="preview-icon-box">
                                                 {move || {
@@ -495,19 +503,7 @@ pub fn EditAppDialog(
 
                                             <dt>{move || t(locale.get(), "install.mimeTypes")}</dt>
                                             <dd>
-                                                <input
-                                                    type="text"
-                                                    spellcheck="false"
-                                                    placeholder=move || {
-                                                        t(locale.get(), "install.mimeTypesPlaceholder")
-                                                    }
-                                                    prop:value=move || { form.with(|f| f.mime_types.clone()) }
-                                                    on:input=move |event| {
-                                                        form.update(|f| {
-                                                            f.mime_types = event_target_value(&event)
-                                                        })
-                                                    }
-                                                />
+                                                <MimeTypeEditor locale=locale mime_types=mime_types />
                                             </dd>
 
                                             <dt>{move || t(locale.get(), "install.startupWmClass")}</dt>
@@ -583,29 +579,4 @@ fn filter_desktop_id_typing(raw: &str) -> String {
         }
     }
     out
-}
-
-fn join_list(items: &[Box<str>]) -> String {
-    if items.is_empty() {
-        return String::new();
-    }
-    let total_len: usize =
-        items.iter().map(|item| item.len()).sum::<usize>() + items.len().saturating_sub(1) * 2;
-    let mut out = String::with_capacity(total_len);
-    for (index, item) in items.iter().enumerate() {
-        if index > 0 {
-            out.push_str(", ");
-        }
-        out.push_str(item);
-    }
-    out
-}
-
-fn parse_list(input: &str) -> Vec<Box<str>> {
-    input
-        .split([',', ';'])
-        .map(str::trim)
-        .filter(|item| !item.is_empty())
-        .map(Box::from)
-        .collect()
 }

@@ -12,6 +12,7 @@ use api_types::{
     UpdateAppRequest,
     sanitize_category,
     sanitize_desktop_id,
+    sanitize_mime_type,
 };
 use hashbrown::{
     HashMap,
@@ -207,25 +208,10 @@ pub(crate) fn update_in_root(
     let new_payload_dir = install_root.join(target_id.as_ref());
     let new_bin_link = bin_dir.join(target_id.as_ref());
 
-    if renaming {
-        if target_desktop_path.exists() {
-            return Err(Error::msg(format!(
-                "desktop entry already exists: {target_id}.desktop"
-            )));
-        }
-        if manifest.is_some() {
-            if new_payload_dir.exists() {
-                return Err(Error::msg(format!(
-                    "application directory already exists: {target_id}"
-                )));
-            }
-            if new_bin_link.exists() || new_bin_link.is_symlink() {
-                return Err(Error::msg(format!(
-                    "binary already exists: {}",
-                    new_bin_link.display()
-                )));
-            }
-        }
+    if renaming && target_desktop_path.exists() {
+        return Err(Error::msg(format!(
+            "desktop entry already exists: {target_id}.desktop"
+        )));
     }
 
     let mut file = existing_desktop_path
@@ -318,13 +304,10 @@ pub(crate) fn update_in_root(
     if let Some(raw_mimes) = request.mime_types.as_deref() {
         let mut clean_mimes: Vec<Box<str>> = Vec::with_capacity(raw_mimes.len());
         for raw in raw_mimes {
-            let trimmed = raw.trim();
-            if !trimmed.is_empty()
-                && !clean_mimes
-                    .iter()
-                    .any(|existing| existing.as_ref() == trimmed)
+            if let Some(clean) = sanitize_mime_type(raw)
+                && !clean_mimes.contains(&clean)
             {
-                clean_mimes.push(Box::from(trimmed));
+                clean_mimes.push(clean);
             }
         }
         if clean_mimes.is_empty() {
@@ -411,36 +394,61 @@ pub(crate) fn update_in_root(
         if renaming {
             let old_payload_dir = m.payload_dir.clone();
             let old_bin_link = m.bin_link.clone();
-            let new_executable = match m.executable.strip_prefix(&old_payload_dir) {
-                Ok(rel) => new_payload_dir.join(rel),
-                Err(_) => m.executable.clone(),
+            let old_executable = m.executable.clone();
+
+            let can_move_payload = old_payload_dir != new_payload_dir
+                && old_payload_dir.exists()
+                && !new_payload_dir.exists();
+            let final_payload_dir = if can_move_payload {
+                new_payload_dir.clone()
+            } else {
+                old_payload_dir.clone()
+            };
+            let final_executable = if can_move_payload {
+                match old_executable.strip_prefix(&old_payload_dir) {
+                    Ok(rel) => final_payload_dir.join(rel),
+                    Err(_) => old_executable.clone(),
+                }
+            } else {
+                old_executable.clone()
             };
 
-            let payload_moved = if old_payload_dir.exists() {
-                std::fs::rename(&old_payload_dir, &new_payload_dir)?;
-                true
+            let can_move_bin = old_bin_link != new_bin_link
+                && !new_bin_link.exists()
+                && !new_bin_link.is_symlink();
+            let final_bin_link = if can_move_bin {
+                new_bin_link.clone()
             } else {
-                false
+                old_bin_link.clone()
             };
+
+            if can_move_payload {
+                std::fs::rename(&old_payload_dir, &final_payload_dir)?;
+            }
 
             let migrate_result = (|| -> Result<(), Error> {
                 paths::ensure_dir(&bin_dir)?;
-                std::os::unix::fs::symlink(&new_executable, &new_bin_link)?;
+                if can_move_bin {
+                    std::os::unix::fs::symlink(&final_executable, &final_bin_link)?;
+                } else if can_move_payload && final_bin_link.is_symlink() {
+                    let _ = std::fs::remove_file(&final_bin_link);
+                    std::os::unix::fs::symlink(&final_executable, &final_bin_link)?;
+                }
 
-                let new_bin_str = new_bin_link.display().to_string();
+                let bin_str = final_bin_link.display().to_string();
                 let current_exec = file
                     .get("Desktop Entry", "Exec")
                     .map(str::to_owned)
                     .unwrap_or_default();
                 let rewritten_exec = if current_exec.is_empty() {
-                    entry::quote_exec_arg(&new_bin_str)
+                    entry::quote_exec_arg(&bin_str)
                 } else {
-                    entry::rewrite_exec(&current_exec, &new_bin_str)
+                    entry::rewrite_exec(&current_exec, &bin_str)
                 };
                 file.set("Desktop Entry", "Exec", &rewritten_exec);
-                file.set("Desktop Entry", "TryExec", &new_bin_str);
+                file.set("Desktop Entry", "TryExec", &bin_str);
                 if file.get("Desktop Entry", "Path").is_some()
-                    && let Some(parent) = new_executable.parent()
+                    && let Some(parent) = final_executable.parent()
                 {
                     file.set("Desktop Entry", "Path", &parent.display().to_string());
                 }
@@ -451,20 +459,16 @@ pub(crate) fn update_in_root(
                     .collect();
                 for group in action_groups {
                     if let Some(action_exec) = file.get(&group, "Exec").map(str::to_owned) {
-                        file.set(
-                            &group,
-                            "Exec",
-                            &entry::rewrite_exec(&action_exec, &new_bin_str),
-                        );
+                        file.set(&group, "Exec", &entry::rewrite_exec(&action_exec, &bin_str));
                     }
                 }
 
                 std::fs::write(&target_desktop_path, file.render())?;
 
                 m.id = target_id.clone();
-                m.payload_dir = new_payload_dir.clone();
-                m.executable = new_executable;
-                m.bin_link = new_bin_link.clone();
+                m.payload_dir = final_payload_dir.clone();
+                m.executable = final_executable;
+                m.bin_link = final_bin_link.clone();
                 m.desktop_file = target_desktop_path.clone();
                 m.write()?;
                 Ok(())
@@ -472,14 +476,20 @@ pub(crate) fn update_in_root(
 
             if let Err(err) = migrate_result {
                 let _ = std::fs::remove_file(&target_desktop_path);
-                let _ = std::fs::remove_file(&new_bin_link);
-                if payload_moved {
-                    let _ = std::fs::rename(&new_payload_dir, &old_payload_dir);
+                if can_move_bin {
+                    let _ = std::fs::remove_file(&final_bin_link);
+                } else if can_move_payload && old_bin_link.is_symlink() {
+                    let _ = std::fs::remove_file(&old_bin_link);
+                    let _ = std::os::unix::fs::symlink(&old_executable, &old_bin_link);
+                }
+                if can_move_payload {
+                    let _ = std::fs::rename(&final_payload_dir, &old_payload_dir);
                 }
                 return Err(err);
             }
 
-            if old_bin_link != new_bin_link
+            if can_move_bin
+                && old_bin_link != final_bin_link
                 && old_bin_link.starts_with(&bin_dir)
                 && (old_bin_link.is_symlink() || old_bin_link.is_file())
             {
@@ -779,6 +789,91 @@ mod tests {
                 assert!(!manifest.payload_dir.exists());
                 assert!(!manifest.desktop_file.exists());
                 assert!(!manifest.bin_link.exists());
+            },
+        );
+    }
+
+    #[test]
+    fn renames_managed_desktop_file_when_target_binary_already_exists() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path();
+        let home = root.join("home");
+        let data = home.join(".local/share");
+        let bin = home.join(".local/bin");
+        let config = home.join(".config");
+        let cache = home.join(".cache");
+        std::fs::create_dir_all(&data).unwrap();
+        std::fs::create_dir_all(&bin).unwrap();
+        let archive = make_godot_archive(root);
+        let install_root = home.join(".local/opt");
+
+        // Pre-existing user binary/wrapper at ~/.local/bin/godot.
+        let existing_bin = bin.join("godot");
+        std::fs::write(&existing_bin, b"#!/bin/sh\necho user-godot\n").unwrap();
+
+        let home_s = home.to_str().unwrap().to_owned();
+        let data_s = data.to_str().unwrap().to_owned();
+        let config_s = config.to_str().unwrap().to_owned();
+        let cache_s = cache.to_str().unwrap().to_owned();
+
+        temp_env::with_vars(
+            [
+                ("HOME", Some(home_s.as_str())),
+                ("XDG_DATA_HOME", Some(data_s.as_str())),
+                ("XDG_CONFIG_HOME", Some(config_s.as_str())),
+                ("XDG_CACHE_HOME", Some(cache_s.as_str())),
+            ],
+            || {
+                let installed = install::install(
+                    &install_root,
+                    None,
+                    InstallRequest {
+                        source: InstallSource::File(archive.display().to_string().into()),
+                        options: InstallOptions::default(),
+                    },
+                )
+                .unwrap();
+                let old_id = installed.id.clone();
+
+                let (updated, _) = update_in_root(
+                    &install_root,
+                    None,
+                    UpdateAppRequest {
+                        id: old_id.clone(),
+                        desktop_id: Some("godot".into()),
+                        name: Some("Godot".into()),
+                        ..Default::default()
+                    },
+                )
+                .unwrap();
+
+                assert_eq!(updated.id.as_ref(), "godot");
+                assert!(data.join("applications/godot.desktop").is_file());
+                assert!(
+                    !data
+                        .join("applications")
+                        .join(format!("{old_id}.desktop"))
+                        .exists()
+                );
+                // Pre-existing user binary is preserved untouched.
+                assert_eq!(
+                    std::fs::read_to_string(&existing_bin).unwrap(),
+                    "#!/bin/sh\necho user-godot\n"
+                );
+
+                // Manifest still points to the existing symlink and is resolvable by the new id.
+                let manifest = registry::find(&install_root, "godot").unwrap();
+                assert_eq!(manifest.bin_link, bin.join(old_id.as_ref()));
+                assert!(manifest.bin_link.is_symlink());
+                assert_eq!(
+                    std::fs::read_link(&manifest.bin_link).unwrap(),
+                    manifest.executable
+                );
+                assert!(manifest.executable.is_file());
+
+                registry::remove(&manifest, &install_root).unwrap();
+                // Uninstalling must not delete the pre-existing user binary.
+                assert!(existing_bin.is_file());
             },
         );
     }

@@ -32,6 +32,49 @@ pub const MAX_CATEGORY_LEN: usize = 64;
 /// Maximum length of a sanitized `.desktop` file stem (application id).
 pub const MAX_DESKTOP_ID_LEN: usize = 128;
 
+/// Maximum length of a sanitized MIME type or URI scheme handler.
+pub const MAX_MIME_TYPE_LEN: usize = 128;
+
+/// Sanitize a user-entered MIME type or URI scheme handler (`type/subtype`).
+///
+/// Requires a single `/`, lowercases ASCII, keeps alphanumeric characters plus
+/// `-`, `.`, `+`, and `_` inside each half, trims leading/trailing punctuation
+/// on each half, and enforces [`MAX_MIME_TYPE_LEN`]. Returns `None` if invalid.
+pub fn sanitize_mime_type(raw: &str) -> Option<Box<str>> {
+    let trimmed = raw.trim();
+    let (raw_type, raw_sub) = trimmed.split_once('/')?;
+    if raw_sub.contains('/') {
+        return None;
+    }
+
+    let clean_part = |part: &str| -> String {
+        let mut out = String::with_capacity(part.len().min(MAX_MIME_TYPE_LEN));
+        for ch in part.chars() {
+            if ch.is_ascii_alphanumeric() {
+                out.push(ch.to_ascii_lowercase());
+            } else if matches!(ch, '-' | '.' | '+' | '_') && !out.is_empty() {
+                out.push(ch);
+            }
+        }
+        while out.ends_with(['-', '.', '+', '_']) {
+            out.pop();
+        }
+        out
+    };
+
+    let major = clean_part(raw_type);
+    let minor = clean_part(raw_sub);
+    if major.is_empty() || minor.is_empty() || major.len() + 1 + minor.len() > MAX_MIME_TYPE_LEN {
+        return None;
+    }
+
+    let mut out = String::with_capacity(major.len() + 1 + minor.len());
+    out.push_str(&major);
+    out.push('/');
+    out.push_str(&minor);
+    Some(out.into_boxed_str())
+}
+
 /// Sanitize a user-entered `.desktop` file stem (application id).
 ///
 /// Strips an optional trailing `.desktop` suffix, keeps ASCII alphanumeric
@@ -258,9 +301,9 @@ pub struct InstallOptions {
     /// Override the detected desktop categories (`None` keeps detected).
     #[serde(default)]
     pub categories: Option<Vec<Box<str>>>,
-    /// Override the detected MIME types.
+    /// Override the detected MIME types (`None` keeps detected).
     #[serde(default)]
-    pub mime_types: Vec<Box<str>>,
+    pub mime_types: Option<Vec<Box<str>>>,
     /// Override whether the application runs in a terminal.
     pub terminal: Option<bool>,
     /// Override the detected startup WM class.
@@ -466,6 +509,32 @@ mod tests {
         fn sanitize_desktop_id_is_idempotent(raw in ".*") {
             if let Some(clean) = sanitize_desktop_id(&raw) {
                 let twice = sanitize_desktop_id(&clean);
+                prop_assert_eq!(twice.as_deref(), Some(clean.as_ref()));
+            }
+        }
+
+        #[test]
+        fn sanitize_mime_type_valid_structure_and_bounds(raw in ".*") {
+            if let Some(clean) = sanitize_mime_type(&raw) {
+                prop_assert!(clean.len() <= MAX_MIME_TYPE_LEN);
+                let parts: Vec<&str> = clean.split('/').collect();
+                prop_assert_eq!(parts.len(), 2);
+                for part in parts {
+                    prop_assert!(!part.is_empty());
+                    prop_assert!(
+                        part.bytes()
+                            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || matches!(b, b'-' | b'.' | b'+' | b'_'))
+                    );
+                    prop_assert!(!part.starts_with(['-', '.', '+', '_']));
+                    prop_assert!(!part.ends_with(['-', '.', '+', '_']));
+                }
+            }
+        }
+
+        #[test]
+        fn sanitize_mime_type_is_idempotent(raw in ".*") {
+            if let Some(clean) = sanitize_mime_type(&raw) {
+                let twice = sanitize_mime_type(&clean);
                 prop_assert_eq!(twice.as_deref(), Some(clean.as_ref()));
             }
         }

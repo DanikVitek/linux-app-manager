@@ -159,8 +159,12 @@ pub fn install(
             )
         });
 
-    let payload_dir = install_root.join(&id);
-    let is_update = crate::registry::find(install_root, &id).is_some();
+    let old = crate::registry::find(install_root, &id);
+    let is_update = old.is_some();
+    let payload_dir = old
+        .as_ref()
+        .map(|manifest| manifest.payload_dir.clone())
+        .unwrap_or_else(|| install_root.join(&id));
     if !is_update && payload_dir.exists() {
         return Err(Error::msg(format!(
             "application is already installed: {}",
@@ -169,12 +173,12 @@ pub fn install(
     }
     paths::ensure_dir(&payload_dir)?;
 
-    let mut created: Vec<PathBuf> = vec![payload_dir.clone()];
+    let mut created: Vec<PathBuf> = if is_update {
+        Vec::new()
+    } else {
+        vec![payload_dir.clone()]
+    };
     let result = (|| -> Result<AppInfo, Error> {
-        let old = is_update
-            .then(|| crate::registry::find(install_root, &id))
-            .flatten();
-
         // Final properties: manual overrides > detected bundle values > old manifest.
         let name = options
             .name
@@ -208,10 +212,19 @@ pub fn install(
             }
             None => analysis.categories.clone(),
         };
-        let mime_types = if options.mime_types.is_empty() {
-            analysis.mime_types.clone()
-        } else {
-            options.mime_types.clone()
+        let mime_types = match &options.mime_types {
+            Some(custom) => {
+                let mut sanitized: Vec<Box<str>> = Vec::with_capacity(custom.len());
+                for raw in custom {
+                    if let Some(clean) = api_types::sanitize_mime_type(raw)
+                        && !sanitized.contains(&clean)
+                    {
+                        sanitized.push(clean);
+                    }
+                }
+                sanitized
+            }
+            None => analysis.mime_types.clone(),
         };
         let terminal = options.terminal.unwrap_or(analysis.terminal);
         let startup_wm_class = options
@@ -246,11 +259,14 @@ pub fn install(
             (Vec::new(), None)
         };
 
+        let existing_bin = old.as_ref().map(|manifest| manifest.bin_link.as_path());
         let (executable, bin_link) = match resolved.kind {
-            BundleKind::AppImage => install_appimage(&resolved, &id, &payload_dir)?,
-            _ => install_archive(&staging, &analysis, &id, &payload_dir)?,
+            BundleKind::AppImage => install_appimage(&resolved, &id, &payload_dir, existing_bin)?,
+            _ => install_archive(&staging, &analysis, &id, &payload_dir, existing_bin)?,
         };
-        created.push(bin_link.clone());
+        if !is_update {
+            created.push(bin_link.clone());
+        }
 
         let desktop_file = write_desktop(&DesktopSpec {
             id: &id,
@@ -751,11 +767,12 @@ fn install_appimage(
     resolved: &ResolvedSource,
     id: &str,
     payload_dir: &Path,
+    existing_bin: Option<&Path>,
 ) -> Result<(PathBuf, PathBuf), Error> {
     let executable = payload_dir.join(format!("{id}.AppImage"));
     std::fs::copy(&resolved.path, &executable)?;
     set_executable(&executable)?;
-    let bin_link = create_bin_link(id, &executable)?;
+    let bin_link = create_bin_link(id, &executable, existing_bin)?;
     Ok((executable, bin_link))
 }
 
@@ -764,6 +781,7 @@ fn install_archive(
     analysis: &Analysis,
     id: &str,
     payload_dir: &Path,
+    existing_bin: Option<&Path>,
 ) -> Result<(PathBuf, PathBuf), Error> {
     copy_tree(&staging.root, payload_dir)?;
     let relative = analysis
@@ -777,14 +795,21 @@ fn install_archive(
         )));
     }
     set_executable(&executable)?;
-    let bin_link = create_bin_link(id, &executable)?;
+    let bin_link = create_bin_link(id, &executable, existing_bin)?;
     Ok((executable, bin_link))
 }
 
-fn create_bin_link(id: &str, executable: &Path) -> Result<PathBuf, Error> {
+fn create_bin_link(
+    id: &str,
+    executable: &Path,
+    existing_bin: Option<&Path>,
+) -> Result<PathBuf, Error> {
     let bin_dir = paths::bin_dir();
     paths::ensure_dir(&bin_dir)?;
-    let link = bin_dir.join(id);
+    let link = existing_bin
+        .filter(|path| path.starts_with(&bin_dir) && (path.is_symlink() || !path.exists()))
+        .map(Path::to_path_buf)
+        .unwrap_or_else(|| bin_dir.join(id));
     if link.is_symlink() {
         let _ = std::fs::remove_file(&link);
     } else if link.exists() {
@@ -1346,7 +1371,7 @@ mod tests {
                     comment: Some("Custom comment".into()),
                     icon_name: Some("utilities-terminal".into()),
                     categories: Some(vec!["Game".into()]),
-                    mime_types: vec!["x-scheme-handler/custom".into()],
+                    mime_types: Some(vec!["x-scheme-handler/custom".into()]),
                     terminal: Some(true),
                     ..Default::default()
                 };

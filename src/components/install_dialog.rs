@@ -15,6 +15,7 @@ use crate::components::category_picker::{
     CategoryTagPicker,
     collect_known_categories,
 };
+use crate::components::mime_picker::MimeTypeEditor;
 use crate::i18n::{
     Locale,
     t,
@@ -41,7 +42,6 @@ struct InstallForm {
     icon_path: String,
     icon_preview: Option<Box<str>>,
     icon_name: String,
-    mime_types: String,
     terminal: bool,
     startup_wm_class: String,
     update_target: String,
@@ -62,7 +62,6 @@ impl InstallForm {
             icon_path: String::new(),
             icon_preview: None,
             icon_name: String::new(),
-            mime_types: join_list(&preview.mime_types),
             terminal: preview.terminal,
             startup_wm_class: preview
                 .startup_wm_class
@@ -77,9 +76,12 @@ impl InstallForm {
         }
     }
 
-    fn into_options(self, preview: &InstallPreview, categories: Vec<Box<str>>) -> InstallOptions {
-        let mime_types = parse_list(&self.mime_types);
-
+    fn into_options(
+        self,
+        preview: &InstallPreview,
+        categories: Vec<Box<str>>,
+        mime_types: Vec<Box<str>>,
+    ) -> InstallOptions {
         InstallOptions {
             name: override_text(&self.name, Some(&preview.name)),
             version: override_text(&self.version, preview.version.as_deref()),
@@ -89,11 +91,7 @@ impl InstallForm {
             icon_name: non_empty(&self.icon_name),
             icon_path: non_empty(&self.icon_path),
             categories: (categories != preview.categories).then_some(categories),
-            mime_types: if mime_types == preview.mime_types {
-                Vec::new()
-            } else {
-                mime_types
-            },
+            mime_types: (mime_types != preview.mime_types).then_some(mime_types),
             terminal: (self.terminal != preview.terminal).then_some(self.terminal),
             startup_wm_class: override_text(
                 &self.startup_wm_class,
@@ -121,6 +119,7 @@ pub fn InstallDialog(
     let (source, set_source) = signal(Option::<InstallSource>::None);
     let form = RwSignal::new(InstallForm::default());
     let categories = RwSignal::new(Vec::<Box<str>>::new());
+    let mime_types = RwSignal::new(Vec::<Box<str>>::new());
     let cat_menu_open = RwSignal::new(false);
     let (busy, set_busy) = signal(false);
     let (local_error, set_local_error) = signal(Option::<String>::None);
@@ -130,6 +129,7 @@ pub fn InstallDialog(
         set_source.set(None);
         form.set(InstallForm::default());
         categories.set(Vec::new());
+        mime_types.set(Vec::new());
         cat_menu_open.set(false);
         set_local_error.set(None);
     };
@@ -185,6 +185,7 @@ pub fn InstallDialog(
                 Ok(found) => {
                     form.set(InstallForm::from_preview(&found));
                     categories.set(found.categories.clone());
+                    mime_types.set(found.mime_types.clone());
                     set_preview.set(Some(found));
                     set_source.set(Some(next_source));
                     set_local_error.set(None);
@@ -205,9 +206,11 @@ pub fn InstallDialog(
         let Some(current_preview) = preview.get_untracked() else {
             return;
         };
-        let options = form
-            .get_untracked()
-            .into_options(&current_preview, categories.get_untracked());
+        let options = form.get_untracked().into_options(
+            &current_preview,
+            categories.get_untracked(),
+            mime_types.get_untracked(),
+        );
         set_busy.set(true);
         spawn_local(async move {
             let request = InstallRequest {
@@ -380,6 +383,7 @@ pub fn InstallDialog(
                                             locale=locale
                                             form=form
                                             categories=categories
+                                            mime_types=mime_types
                                             cat_menu_open=cat_menu_open
                                             known_categories=known_categories
                                             managed_apps=managed_apps.get()
@@ -415,6 +419,7 @@ fn PreviewForm(
     locale: ReadSignal<Locale>,
     form: RwSignal<InstallForm>,
     categories: RwSignal<Vec<Box<str>>>,
+    mime_types: RwSignal<Vec<Box<str>>>,
     cat_menu_open: RwSignal<bool>,
     known_categories: Memo<Vec<Box<str>>>,
     managed_apps: Vec<(Box<str>, Box<str>)>,
@@ -720,15 +725,7 @@ fn PreviewForm(
 
                 <dt>{move || t(locale.get(), "install.mimeTypes")}</dt>
                 <dd>
-                    <input
-                        type="text"
-                        spellcheck="false"
-                        placeholder=move || t(locale.get(), "install.mimeTypesPlaceholder")
-                        prop:value=move || form.with(|f| f.mime_types.clone())
-                        on:input=move |event| {
-                            form.update(|f| f.mime_types = event_target_value(&event))
-                        }
-                    />
+                    <MimeTypeEditor locale=locale mime_types=mime_types />
                 </dd>
 
                 <dt>{move || t(locale.get(), "install.startupWmClass")}</dt>
@@ -803,31 +800,6 @@ fn override_text(value: &str, detected: Option<&str>) -> Option<Box<str>> {
     } else {
         Some(Box::from(trimmed))
     }
-}
-
-fn join_list(items: &[Box<str>]) -> String {
-    if items.is_empty() {
-        return String::new();
-    }
-    let total_len: usize =
-        items.iter().map(|item| item.len()).sum::<usize>() + items.len().saturating_sub(1) * 2;
-    let mut out = String::with_capacity(total_len);
-    for (index, item) in items.iter().enumerate() {
-        if index > 0 {
-            out.push_str(", ");
-        }
-        out.push_str(item);
-    }
-    out
-}
-
-fn parse_list(input: &str) -> Vec<Box<str>> {
-    input
-        .split([',', ';'])
-        .map(str::trim)
-        .filter(|item| !item.is_empty())
-        .map(Box::from)
-        .collect()
 }
 
 fn kind_label(kind: BundleKind) -> &'static str {

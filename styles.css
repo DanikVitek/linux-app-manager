@@ -869,6 +869,22 @@ select:focus {
   font-size: 0.82rem;
 }
 
+.mime-editor {
+  display: flex;
+  flex-direction: column;
+  gap: 0.45rem;
+}
+
+.mime-add-row {
+  display: flex;
+  gap: 0.45rem;
+}
+
+.mime-add-row input {
+  flex: 1;
+  min-width: 0;
+}
+
 .warnings {
   padding: 0.5rem 0.7rem;
   border-radius: 8px;

@@ -78,9 +78,14 @@ pub fn list(install_root: &Path) -> Vec<Manifest> {
 
 /// Find a managed installation by id.
 pub fn find(install_root: &Path, id: &str) -> Option<Manifest> {
-    Manifest::read(&install_root.join(id))
-        .ok()
-        .filter(|manifest| manifest.id.as_ref() == id)
+    if let Ok(manifest) = Manifest::read(&install_root.join(id))
+        && manifest.id.as_ref() == id
+    {
+        return Some(manifest);
+    }
+    list(install_root)
+        .into_iter()
+        .find(|manifest| manifest.id.as_ref() == id)
 }
 
 /// Remove every artifact recorded in a manifest.

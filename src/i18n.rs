@@ -171,8 +171,9 @@ const EN_US: &[(&str, &str)] = &[
     ("install.mimeTypes", "MIME types"),
     (
         "install.mimeTypesPlaceholder",
-        "e.g. text/plain, x-scheme-handler/app",
+        "e.g. text/plain or x-scheme-handler/app",
     ),
+    ("install.removeMimeType", "Remove MIME type"),
     ("install.terminal", "Run in terminal"),
     ("install.startupWmClass", "Startup WM class"),
     (
@@ -335,8 +336,9 @@ const UK_UA: &[(&str, &str)] = &[
     ("install.mimeTypes", "Типи MIME"),
     (
         "install.mimeTypesPlaceholder",
-        "напр. text/plain, x-scheme-handler/app",
+        "напр. text/plain або x-scheme-handler/app",
     ),
+    ("install.removeMimeType", "Прибрати тип MIME"),
     ("install.terminal", "Запускати в терміналі"),
     ("install.startupWmClass", "Клас вікна при запуску"),
     (
