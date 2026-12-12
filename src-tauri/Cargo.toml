@@ -41,6 +41,7 @@ zip = { workspace = true, default-features = false, features = ["deflate-flate2-
 zstd = { workspace = true }
 
 [dev-dependencies]
+proptest = { workspace = true }
 temp-env = { workspace = true }
 
 [lints]

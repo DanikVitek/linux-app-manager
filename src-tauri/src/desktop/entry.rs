@@ -244,12 +244,15 @@ fn unescape(value: &str) -> String {
 /// Escape a desktop entry value.
 fn escape_value(value: &str) -> String {
     let mut out = String::with_capacity(value.len());
-    for ch in value.chars() {
+    let len = value.len();
+    for (idx, ch) in value.char_indices() {
+        let is_edge = idx == 0 || idx + ch.len_utf8() == len;
         match ch {
             '\\' => out.push_str("\\\\"),
             '\n' => out.push_str("\\n"),
             '\t' => out.push_str("\\t"),
             '\r' => out.push_str("\\r"),
+            ' ' if is_edge => out.push_str("\\s"),
             other => out.push(other),
         }
     }
@@ -259,46 +262,49 @@ fn escape_value(value: &str) -> String {
 /// Tokenize an `Exec` value, returning byte spans and unquoted tokens.
 pub fn exec_tokens(exec: &str) -> Vec<(core::ops::Range<usize>, String)> {
     let mut tokens = Vec::new();
-    let bytes = exec.as_bytes();
-    let mut index = 0;
-    while index < bytes.len() {
-        while index < bytes.len() && bytes[index].is_ascii_whitespace() {
-            index += 1;
+    let mut chars = exec.char_indices().peekable();
+    while let Some(&(start, ch)) = chars.peek() {
+        if ch.is_ascii_whitespace() {
+            chars.next();
+            continue;
         }
-        if index >= bytes.len() {
-            break;
-        }
-        let start = index;
         let mut token = String::new();
         let mut quoted = false;
-        while index < bytes.len() {
-            let byte = bytes[index];
+        let mut end = start;
+        while let Some(&(idx, ch)) = chars.peek() {
             if quoted {
-                match byte {
-                    b'"' => quoted = false,
-                    b'\\' => {
-                        index += 1;
-                        if let Some(&next) = bytes.get(index) {
-                            token.push(next as char);
+                chars.next();
+                end = idx + ch.len_utf8();
+                match ch {
+                    '"' => quoted = false,
+                    '\\' => {
+                        if let Some((next_idx, next_ch)) = chars.next() {
+                            end = next_idx + next_ch.len_utf8();
+                            token.push(next_ch);
                         }
                     }
-                    _ => token.push(byte as char),
+                    _ => token.push(ch),
                 }
-            } else if byte == b'"' {
+            } else if ch == '"' {
+                chars.next();
+                end = idx + ch.len_utf8();
                 quoted = true;
-            } else if byte.is_ascii_whitespace() {
+            } else if ch.is_ascii_whitespace() {
                 break;
-            } else if byte == b'\\' {
-                index += 1;
-                if let Some(&next) = bytes.get(index) {
-                    token.push(next as char);
+            } else if ch == '\\' {
+                chars.next();
+                end = idx + ch.len_utf8();
+                if let Some((next_idx, next_ch)) = chars.next() {
+                    end = next_idx + next_ch.len_utf8();
+                    token.push(next_ch);
                 }
             } else {
-                token.push(byte as char);
+                chars.next();
+                end = idx + ch.len_utf8();
+                token.push(ch);
             }
-            index += 1;
         }
-        tokens.push((start..index, token));
+        tokens.push((start..end, token));
     }
     tokens
 }
@@ -448,5 +454,116 @@ NoDisplay=false
     #[test]
     fn quotes_arguments_with_spaces() {
         assert_eq!(quote_exec_arg("/home/user/my app"), "\"/home/user/my app\"");
+    }
+
+    mod props {
+        use proptest::prelude::*;
+
+        use super::*;
+
+        fn group_name_strategy() -> impl Strategy<Value = String> {
+            "[A-Za-z][A-Za-z0-9 ]{0,20}".prop_map(|s| s.trim().to_owned())
+        }
+
+        fn key_name_strategy() -> impl Strategy<Value = String> {
+            "[A-Za-z][A-Za-z0-9-]{0,20}"
+        }
+
+        /// Desktop values with printable ASCII, Cyrillic, and escape-worthy chars.
+        fn value_strategy() -> impl Strategy<Value = String> {
+            "[A-Za-z0-9а-яА-ЯіїєґІЇЄҐ _/.,:;\\\\\n\t\r-]{0,40}"
+        }
+
+        proptest! {
+            #[test]
+            fn parse_never_panics_on_arbitrary_input(input in ".*") {
+                let file = DesktopFile::parse(&input);
+                let _ = file.render();
+            }
+
+            #[test]
+            fn render_and_parse_roundtrip(
+                entries in prop::collection::btree_map(
+                    group_name_strategy(),
+                    prop::collection::btree_map(key_name_strategy(), value_strategy(), 0..6),
+                    0..4,
+                )
+            ) {
+                let mut file = DesktopFile::default();
+                for (group, pairs) in &entries {
+                    for (key, value) in pairs {
+                        file.set(group, key, value);
+                    }
+                }
+                let reparsed = DesktopFile::parse(&file.render());
+                for (group, pairs) in &entries {
+                    for (key, value) in pairs {
+                        prop_assert_eq!(reparsed.get(group, key), Some(value.as_str()));
+                    }
+                }
+            }
+
+            #[test]
+            fn list_value_roundtrips_semicolon_items(
+                items in prop::collection::vec("[A-Za-z0-9/_+-]{1,20}", 0..10)
+            ) {
+                let joined = format!("{};", items.join(";"));
+                let parsed = list_value(Some(&joined));
+                let expected: Vec<Box<str>> = items.into_iter().map(Into::into).collect();
+                prop_assert_eq!(parsed, expected);
+            }
+
+            #[test]
+            fn quote_exec_arg_roundtrips_through_exec_tokens(arg in ".*") {
+                let quoted = quote_exec_arg(&arg);
+                let tokens = exec_tokens(&quoted);
+                prop_assert_eq!(tokens.len(), 1);
+                prop_assert_eq!(&tokens[0].1, &arg);
+            }
+
+            #[test]
+            fn rewrite_exec_replaces_program_and_keeps_field_codes(
+                env_vars in prop::collection::vec(("[A-Z]{1,6}", "[a-z0-9]{1,8}"), 0..3),
+                old_prog in "/[a-z0-9_/-]{1,20}",
+                new_prog in "/[a-z0-9 _/-]{1,20}",
+                codes in prop::collection::vec(prop_oneof![Just("%U"), Just("%F"), Just("%u"), Just("%f")], 0..3),
+            ) {
+                let mut parts: Vec<String> = Vec::new();
+                if !env_vars.is_empty() {
+                    parts.push("env".to_owned());
+                    for (k, v) in env_vars {
+                        parts.push(format!("{k}={v}"));
+                    }
+                }
+                parts.push(quote_exec_arg(&old_prog));
+                for code in &codes {
+                    parts.push((*code).to_owned());
+                }
+                let exec = parts.join(" ");
+                let rewritten = rewrite_exec(&exec, &new_prog);
+                let program = exec_program(&rewritten);
+                prop_assert_eq!(program.as_deref(), Some(new_prog.as_str()));
+                prop_assert_eq!(field_codes(&rewritten), field_codes(&exec));
+            }
+
+            #[test]
+            fn remove_localized_strips_variants_and_keeps_base(
+                base in "[A-Za-z0-9 ]{1,16}",
+                uk in "[A-Za-z0-9 ]{1,16}",
+                other in "[A-Za-z0-9 ]{1,16}",
+            ) {
+                let mut file = DesktopFile::default();
+                file.set("Desktop Entry", "Name", &base);
+                file.set("Desktop Entry", "Name[uk]", &uk);
+                file.set("Desktop Entry", "Name[uk_UA]", &uk);
+                file.set("Desktop Entry", "Comment[uk]", &other);
+
+                file.remove_localized("Desktop Entry", "Name");
+                prop_assert_eq!(file.get("Desktop Entry", "Name"), Some(base.as_str()));
+                prop_assert_eq!(file.get("Desktop Entry", "Name[uk]"), None);
+                prop_assert_eq!(file.get("Desktop Entry", "Name[uk_UA]"), None);
+                prop_assert_eq!(file.get("Desktop Entry", "Comment[uk]"), Some(other.as_str()));
+            }
+        }
     }
 }

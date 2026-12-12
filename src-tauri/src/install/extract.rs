@@ -267,4 +267,85 @@ mod tests {
             root.join("ok/file")
         );
     }
+
+    mod props {
+        use proptest::prelude::*;
+
+        use super::*;
+
+        fn segment_strategy() -> impl Strategy<Value = String> {
+            "[A-Za-z0-9._-]{1,16}".prop_filter("not dot navigation", |s| s != "." && s != "..")
+        }
+
+        proptest! {
+            #[test]
+            fn safe_join_accepts_normal_relative_paths_inside_root(
+                segments in prop::collection::vec(segment_strategy(), 1..6)
+            ) {
+                let root = Path::new("/tmp/staging-root");
+                let rel: PathBuf = segments.iter().collect();
+                let joined = safe_join(root, &rel).unwrap();
+                prop_assert!(joined.starts_with(root));
+                prop_assert_eq!(joined, root.join(&rel));
+            }
+
+            #[test]
+            fn safe_join_rejects_parent_traversal_anywhere(
+                before in prop::collection::vec(segment_strategy(), 0..3),
+                after in prop::collection::vec(segment_strategy(), 0..3),
+            ) {
+                let root = Path::new("/tmp/staging-root");
+                let mut rel = PathBuf::new();
+                for part in before {
+                    rel.push(part);
+                }
+                rel.push("..");
+                for part in after {
+                    rel.push(part);
+                }
+                prop_assert!(safe_join(root, &rel).is_err());
+            }
+
+            #[test]
+            fn safe_join_rejects_absolute_paths(
+                segments in prop::collection::vec(segment_strategy(), 1..4)
+            ) {
+                let root = Path::new("/tmp/staging-root");
+                let mut abs = PathBuf::from("/");
+                for part in segments {
+                    abs.push(part);
+                }
+                prop_assert!(safe_join(root, &abs).is_err());
+            }
+
+            #[test]
+            fn safe_link_target_never_escapes_root(
+                link_dirs in prop::collection::vec(segment_strategy(), 0..4),
+                ups in 0usize..6,
+                target_tail in prop::collection::vec(segment_strategy(), 1..4),
+            ) {
+                let root = Path::new("/tmp/staging-root");
+                let mut link = root.to_path_buf();
+                for dir in &link_dirs {
+                    link.push(dir);
+                }
+                link.push("link-name");
+
+                let mut target = PathBuf::new();
+                for _ in 0..ups {
+                    target.push("..");
+                }
+                for part in &target_tail {
+                    target.push(part);
+                }
+
+                let accepted = safe_link_target(root, &link, &target);
+                if ups > link_dirs.len() {
+                    prop_assert!(accepted.is_none());
+                } else {
+                    prop_assert_eq!(accepted.as_deref(), Some(target.as_path()));
+                }
+            }
+        }
+    }
 }
