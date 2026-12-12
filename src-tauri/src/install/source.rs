@@ -5,6 +5,10 @@ use std::path::{
     Path,
     PathBuf,
 };
+use std::{
+    fs,
+    io,
+};
 
 use api_types::{
     BundleKind,
@@ -15,7 +19,10 @@ use sha2::{
     Sha256,
 };
 
-use crate::error::Error;
+use crate::error::{
+    self,
+    Error,
+};
 use crate::{
     paths,
     util,
@@ -39,10 +46,14 @@ pub fn resolve(source: &InstallSource) -> Result<ResolvedSource, Error> {
         InstallSource::File(path) => {
             let path = util::expand_tilde(path);
             let path = path.canonicalize().map_err(|_| {
-                Error::NotFound(format!("bundle does not exist: {}", path.display()))
+                Error::NotFound(
+                    format!("bundle does not exist: {}", path.display()).into_boxed_str(),
+                )
             })?;
             if !path.is_file() {
-                return Err(Error::NotFound(format!("not a file: {}", path.display())));
+                return Err(Error::NotFound(
+                    format!("not a file: {}", path.display()).into_boxed_str(),
+                ));
             }
             let (sha256, size) = hash_file(&path)?;
             let kind = detect_kind(&path)?;
@@ -59,7 +70,7 @@ pub fn resolve(source: &InstallSource) -> Result<ResolvedSource, Error> {
             validate_checksum(&expected)?;
             let path = download(url, &expected)?;
             let kind = detect_kind(&path)?;
-            let size = std::fs::metadata(&path)?.len();
+            let size = fs::metadata(&path)?.len();
             Ok(ResolvedSource {
                 path,
                 sha256: expected.into(),
@@ -81,7 +92,7 @@ fn validate_checksum(checksum: &str) -> Result<(), Error> {
 
 /// Hash a file without loading it into memory.
 pub fn hash_file(path: &Path) -> Result<(String, u64), Error> {
-    let mut file = std::fs::File::open(path)?;
+    let mut file = fs::File::open(path)?;
     let mut hasher = Sha256::new();
     let mut buffer = [0u8; 64 * 1024];
     let mut size = 0u64;
@@ -106,15 +117,15 @@ fn download(url: &str, expected: &str) -> Result<PathBuf, Error> {
         if actual == expected {
             return Ok(target);
         }
-        let _ = std::fs::remove_file(&target);
+        let _ = fs::remove_file(&target);
     }
 
     let mut response = reqwest::blocking::get(url)?;
     if !response.status().is_success() {
-        return Err(Error::Download(format!(
-            "{url} returned {}",
-            response.status()
-        )));
+        return Err(error::DownloadError::Other(
+            format!("{url} returned {}", response.status()).into(),
+        )
+        .into());
     }
 
     let mut temporary = tempfile::NamedTempFile::new_in(&directory)?;
@@ -128,9 +139,7 @@ fn download(url: &str, expected: &str) -> Result<PathBuf, Error> {
         }
         total += read as u64;
         if total > MAX_DOWNLOAD {
-            return Err(Error::Download(
-                "download exceeds the size limit".to_owned(),
-            ));
+            return Err(Error::download("download exceeds the size limit"));
         }
         hasher.update(&buffer[..read]);
         std::io::Write::write_all(&mut temporary, &buffer[..read])?;
@@ -138,20 +147,20 @@ fn download(url: &str, expected: &str) -> Result<PathBuf, Error> {
     let actual = util::hex(hasher.finalize().as_ref());
     if actual != expected {
         return Err(Error::ChecksumMismatch {
-            expected: expected.to_owned(),
-            actual,
+            expected: expected.into(),
+            actual: actual.into(),
         });
     }
     temporary
         .persist(&target)
-        .map_err(|error| Error::Download(error.to_string()))?;
+        .map_err(|error| Error::Download(error.into()))?;
     Ok(target)
 }
 
 /// Detect the bundle format from magic bytes.
 pub fn detect_kind(path: &Path) -> Result<BundleKind, Error> {
-    use std::io::Read as _;
-    let mut file = std::fs::File::open(path)?;
+    use io::Read as _;
+    let mut file = fs::File::open(path)?;
     let mut magic = [0u8; 512];
     let read = file.read(&mut magic)?;
     let magic = &magic[..read];

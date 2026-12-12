@@ -1,7 +1,12 @@
 //! Small helpers shared across the backend.
 
 use core::fmt::Write as _;
-use std::path::Path;
+use std::env;
+use std::fs::File;
+use std::path::{
+    Path,
+    PathBuf,
+};
 
 /// Lowercase hexadecimal encoding.
 pub fn hex(bytes: &[u8]) -> String {
@@ -65,7 +70,7 @@ fn normalize_version(raw: &str) -> Option<String> {
 /// Whether a file starts with the ELF magic bytes.
 pub fn is_elf(path: &Path) -> bool {
     use std::io::Read as _;
-    let Ok(mut file) = std::fs::File::open(path) else {
+    let Ok(mut file) = File::open(path) else {
         return false;
     };
     let mut magic = [0u8; 4];
@@ -73,14 +78,14 @@ pub fn is_elf(path: &Path) -> bool {
 }
 
 /// Expand a leading `~` in a user-supplied path.
-pub fn expand_tilde(path: &str) -> std::path::PathBuf {
+pub fn expand_tilde(path: &str) -> PathBuf {
     let path = path.trim();
     if let Some(rest) = path.strip_prefix("~/")
-        && let Some(home) = std::env::var_os("HOME")
+        && let Some(home) = env::home_dir()
     {
-        return std::path::PathBuf::from(home).join(rest);
+        return home.join(rest);
     }
-    std::path::PathBuf::from(path)
+    PathBuf::from(path)
 }
 
 /// A human-readable name from a bundle file name.

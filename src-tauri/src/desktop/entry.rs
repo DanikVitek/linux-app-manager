@@ -5,6 +5,10 @@ use std::path::{
     Path,
     PathBuf,
 };
+use std::{
+    fs,
+    io,
+};
 
 use api_types::IndexSet;
 
@@ -65,8 +69,8 @@ impl DesktopFile {
     }
 
     /// Read and parse a desktop file.
-    pub fn from_path(path: &Path) -> std::io::Result<Self> {
-        Ok(Self::parse(&std::fs::read_to_string(path)?))
+    pub fn from_path(path: &Path) -> io::Result<Self> {
+        Ok(Self::parse(&fs::read_to_string(path)?))
     }
 
     /// Value of `key` in `group`.
@@ -126,76 +130,70 @@ impl DesktopFile {
 
 impl DesktopEntry {
     /// Build an entry from a desktop file, resolving localized names.
-    pub fn from_file(
-        path: &Path,
-        id: Box<str>,
-        locale: Option<&str>,
-    ) -> Result<Self, crate::error::Error> {
+    pub fn from_file(path: &Path, id: Box<str>, locale: Option<&str>) -> crate::Result<Self> {
         let file = DesktopFile::from_path(path)?;
         let entry_type = file.get("Desktop Entry", "Type");
         if entry_type.is_some_and(|kind| kind != "Application") {
-            return Err(crate::error::Error::Desktop(format!(
-                "{} is not an application entry",
-                path.display()
-            )));
+            return Err(crate::Error::Desktop(
+                format!("{} is not an application entry", path.display()).into(),
+            ));
         }
         let name = localized(&file, "Desktop Entry", "Name", locale)
-            .unwrap_or_else(|| "Unnamed application".into());
+            .unwrap_or("Unnamed application")
+            .into();
         let categories = list_value(file.get("Desktop Entry", "Categories"));
         let mime_types = list_value(file.get("Desktop Entry", "MimeType"));
         Ok(Self {
             path: path.to_path_buf(),
             id,
             name,
-            generic_name: localized(&file, "Desktop Entry", "GenericName", locale),
-            comment: localized(&file, "Desktop Entry", "Comment", locale),
-            icon: file.get("Desktop Entry", "Icon").map(|s| s.into()),
-            exec: file.get("Desktop Entry", "Exec").map(|s| s.into()),
+            generic_name: localized(&file, "Desktop Entry", "GenericName", locale).map(Into::into),
+            comment: localized(&file, "Desktop Entry", "Comment", locale).map(Into::into),
+            icon: file.get("Desktop Entry", "Icon").map(Into::into),
+            exec: file.get("Desktop Entry", "Exec").map(Into::into),
             categories,
             mime_types,
             terminal: is_true(file.get("Desktop Entry", "Terminal")),
-            startup_wm_class: file
-                .get("Desktop Entry", "StartupWMClass")
-                .map(|s| s.into()),
+            startup_wm_class: file.get("Desktop Entry", "StartupWMClass").map(Into::into),
             no_display: is_true(file.get("Desktop Entry", "NoDisplay")),
             hidden: is_true(file.get("Desktop Entry", "Hidden")),
             version: file
                 .get("Desktop Entry", "X-AppImage-Version")
                 .or_else(|| file.get("Desktop Entry", "X-Flatpak-Version"))
                 .or_else(|| file.get("Desktop Entry", "X-Version"))
-                .map(|s| s.into()),
+                .map(Into::into),
             flatpak: file.get("Desktop Entry", "X-Flatpak").is_some(),
         })
     }
 }
 
 /// Look up a localized key such as `Name[uk_UA]`, falling back to `Name`.
-pub fn localized(
-    file: &DesktopFile,
+pub fn localized<'f>(
+    file: &'f DesktopFile,
     group: &str,
     key: &str,
     locale: Option<&str>,
-) -> Option<Box<str>> {
+) -> Option<&'f str> {
     if let Some(locale) = locale {
         for candidate in locale_candidates(locale) {
             let localized_key = format!("{key}[{candidate}]");
-            if let Some(value) = file.get(group, &localized_key) {
-                return Some(value.into());
+            if let value @ Some(_) = file.get(group, &localized_key) {
+                return value;
             }
         }
     }
-    file.get(group, key).map(|s| s.into())
+    file.get(group, key)
 }
 
 /// Candidate locale spellings, most specific first.
 fn locale_candidates(locale: &str) -> Vec<Box<str>> {
-    let without_encoding = locale.split('.').next().unwrap_or(locale);
-    let normalized = without_encoding.replace('-', "_");
+    let without_encoding: &str = locale.split('.').next().unwrap_or(locale);
+    let normalized: Box<str> = without_encoding.replace('-', "_").into_boxed_str();
     let mut candidates: Vec<Box<str>> = Vec::with_capacity(3);
-    candidates.push(normalized.clone().into());
+    candidates.push(normalized.clone());
     let (base, modifier) = match normalized.split_once('@') {
         Some((base, modifier)) => (base, Some(modifier)),
-        None => (normalized.as_str(), None),
+        None => (&*normalized, None),
     };
     let language = base.split('_').next().unwrap_or(base);
     if base != language {
@@ -432,11 +430,11 @@ NoDisplay=false
     fn resolves_localized_names() {
         let file = DesktopFile::parse(SAMPLE);
         assert_eq!(
-            localized(&file, "Desktop Entry", "Name", Some("uk-UA")).as_deref(),
+            localized(&file, "Desktop Entry", "Name", Some("uk-UA")),
             Some("Приклад")
         );
         assert_eq!(
-            localized(&file, "Desktop Entry", "Name", Some("de-DE")).as_deref(),
+            localized(&file, "Desktop Entry", "Name", Some("de-DE")),
             Some("Example")
         );
     }

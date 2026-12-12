@@ -4,6 +4,7 @@ mod extract;
 mod source;
 mod system;
 
+use std::fs;
 use std::path::{
     Path,
     PathBuf,
@@ -72,7 +73,7 @@ struct Prepared {
 
 /// Remove leftover extraction directories from previous runs.
 pub fn cleanup_staging() {
-    let _ = std::fs::remove_dir_all(paths::cache_dir().join("staging"));
+    let _ = fs::remove_dir_all(paths::cache_dir().join("staging"));
 }
 
 /// Inspect a bundle and report what would be installed.
@@ -234,7 +235,7 @@ pub fn install(
             .executable
             .clone()
             .or(analysis.executable.clone())
-            .ok_or_else(|| Error::InvalidBundle("no executable selected".to_owned()))?;
+            .ok_or_else(|| Error::InvalidBundle("no executable selected".into()))?;
 
         // Icon: manual icon file > manual icon name > bundled icon > previous version's icon.
         let (icon_files, icon_name) = if let Some(icon_path) = &options.icon_path {
@@ -337,13 +338,13 @@ pub fn install(
     })();
 
     if result.is_ok() {
-        let _ = std::fs::remove_dir_all(&staging.directory);
+        let _ = fs::remove_dir_all(&staging.directory);
     } else {
         for path in created.iter().rev() {
             if path.is_dir() {
-                let _ = std::fs::remove_dir_all(path);
+                let _ = fs::remove_dir_all(path);
             } else {
-                let _ = std::fs::remove_file(path);
+                let _ = fs::remove_file(path);
             }
         }
     }
@@ -379,7 +380,7 @@ pub(crate) fn install_manual_icon(
     let directory = paths::hicolor_dir().join(size_dir).join("apps");
     paths::ensure_dir(&directory)?;
     let destination = directory.join(format!("{basename}.{extension}"));
-    std::fs::copy(path, &destination)?;
+    fs::copy(path, &destination)?;
     Ok((vec![destination], Some(basename.into())))
 }
 
@@ -401,21 +402,21 @@ fn prepare_staging(resolved: &ResolvedSource) -> Result<Staging, Error> {
     let work = directory.join("work");
     if !directory.join(".complete").exists() {
         if directory.exists() {
-            std::fs::remove_dir_all(&directory)?;
+            fs::remove_dir_all(&directory)?;
         }
         paths::ensure_dir(&work)?;
         match resolved.kind {
             BundleKind::AppImage => extract::extract_appimage(&resolved.path, &directory, &work)?,
             kind => extract::extract_archive(kind, &resolved.path, &work)?,
         }
-        std::fs::write(directory.join(".complete"), b"1")?;
+        fs::write(directory.join(".complete"), b"1")?;
     }
     let root = effective_root(&work)?;
     Ok(Staging { directory, root })
 }
 
 fn effective_root(work: &Path) -> Result<PathBuf, Error> {
-    let mut entries = std::fs::read_dir(work)?
+    let mut entries = fs::read_dir(work)?
         .flatten()
         .filter(|entry| entry.file_name() != ".complete")
         .collect::<Vec<_>>();
@@ -446,11 +447,11 @@ fn analyze(
         .as_ref()
         .and_then(|file| entry::localized(file, "Desktop Entry", "Name", locale));
     let source_name = util::name_from_file_name(&util::file_name(&resolved.path));
-    let name = options.name.clone().or(desktop_name).unwrap_or_else(|| {
+    let name = options.name.as_deref().or(desktop_name).unwrap_or_else(|| {
         if source_name.is_empty() {
-            "Application".into()
+            "Application"
         } else {
-            source_name.clone().into()
+            &source_name
         }
     });
 
@@ -489,10 +490,10 @@ fn analyze(
             .map(|s| s.into())
     });
     let version = desktop_version
-        .or_else(|| util::guess_version(&name).map(|s| s.into()))
+        .or_else(|| util::guess_version(name).map(|s| s.into()))
         .or_else(|| util::guess_version(&util::file_name(&resolved.path)).map(|s| s.into()));
 
-    let icon_path = find_bundle_icon(root, desktop_icon.as_deref(), &name);
+    let icon_path = find_bundle_icon(root, desktop_icon.as_deref(), name);
     if icon_path.is_none() {
         warnings.push("no icon found in the bundle".into());
     }
@@ -506,7 +507,7 @@ fn analyze(
         BundleKind::AppImage => {
             vec![util::file_name(&resolved.path).into()]
         }
-        _ => executable_candidates(root, &name, desktop_exec.as_deref()),
+        _ => executable_candidates(root, name, desktop_exec.as_deref()),
     };
     let executable = options
         .executable
@@ -517,7 +518,7 @@ fn analyze(
         .or_else(|| candidates.first().cloned());
     if executable.is_none() {
         return Err(Error::InvalidBundle(
-            "no executable found in the bundle".to_owned(),
+            "no executable found in the bundle".into(),
         ));
     }
     if candidates.len() > 1 {
@@ -527,15 +528,15 @@ fn analyze(
                 candidates.len(),
                 executable.as_deref().unwrap_or_default()
             )
-            .into(),
+            .into_boxed_str(),
         );
     }
 
     Ok(Analysis {
         kind: resolved.kind,
-        name,
-        generic_name,
-        comment,
+        name: name.into(),
+        generic_name: generic_name.map(Into::into),
+        comment: comment.map(Into::into),
         version,
         categories,
         mime_types,
@@ -772,7 +773,7 @@ fn install_appimage(
     existing_bin: Option<&Path>,
 ) -> Result<(PathBuf, PathBuf), Error> {
     let executable = payload_dir.join(format!("{id}.AppImage"));
-    std::fs::copy(&resolved.path, &executable)?;
+    fs::copy(&resolved.path, &executable)?;
     set_executable(&executable)?;
     let bin_link = create_bin_link(id, &executable, existing_bin)?;
     Ok((executable, bin_link))
@@ -789,12 +790,12 @@ fn install_archive(
     let relative = analysis
         .executable
         .as_deref()
-        .ok_or_else(|| Error::InvalidBundle("no executable selected".to_owned()))?;
+        .ok_or_else(|| Error::InvalidBundle("no executable selected".into()))?;
     let executable = payload_dir.join(relative);
     if !executable.starts_with(payload_dir) || !executable.is_file() {
-        return Err(Error::InvalidBundle(format!(
-            "executable is missing: {relative}"
-        )));
+        return Err(Error::InvalidBundle(
+            format!("executable is missing: {relative}").into_boxed_str(),
+        ));
     }
     set_executable(&executable)?;
     let bin_link = create_bin_link(id, &executable, existing_bin)?;
@@ -813,7 +814,7 @@ fn create_bin_link(
         .map(Path::to_path_buf)
         .unwrap_or_else(|| bin_dir.join(id));
     if link.is_symlink() {
-        let _ = std::fs::remove_file(&link);
+        let _ = fs::remove_file(&link);
     } else if link.exists() {
         return Err(Error::msg(format!(
             "binary already exists and is not a symlink: {}",
@@ -827,9 +828,9 @@ fn create_bin_link(
 fn set_executable(path: &Path) -> Result<(), Error> {
     use std::os::unix::fs::PermissionsExt as _;
 
-    let mut permissions = std::fs::metadata(path)?.permissions();
+    let mut permissions = fs::metadata(path)?.permissions();
     permissions.set_mode(permissions.mode() | 0o111);
-    std::fs::set_permissions(path, permissions)?;
+    fs::set_permissions(path, permissions)?;
     Ok(())
 }
 
@@ -849,21 +850,21 @@ fn copy_tree(from: &Path, to: &Path) -> Result<(), Error> {
         }
         let destination = to.join(relative);
         if walked.file_type().is_dir() {
-            std::fs::create_dir_all(&destination)?;
+            fs::create_dir_all(&destination)?;
         } else if walked.file_type().is_symlink() {
             if let Some(parent) = destination.parent() {
-                std::fs::create_dir_all(parent)?;
+                fs::create_dir_all(parent)?;
             }
-            let target = std::fs::read_link(walked.path())?;
+            let target = fs::read_link(walked.path())?;
             std::os::unix::fs::symlink(target, &destination)?;
         } else if walked.file_type().is_file() {
             if let Some(parent) = destination.parent() {
-                std::fs::create_dir_all(parent)?;
+                fs::create_dir_all(parent)?;
             }
-            std::fs::copy(walked.path(), &destination)?;
+            fs::copy(walked.path(), &destination)?;
             if let Ok(metadata) = walked.metadata() {
-                let perms = std::fs::Permissions::from_mode(metadata.permissions().mode());
-                let _ = std::fs::set_permissions(&destination, perms);
+                let perms = fs::Permissions::from_mode(metadata.permissions().mode());
+                let _ = fs::set_permissions(&destination, perms);
             }
         }
     }
@@ -891,7 +892,7 @@ fn install_icon(
     let directory = paths::hicolor_dir().join(size_dir).join("apps");
     paths::ensure_dir(&directory)?;
     let destination = directory.join(format!("{id}.{extension}"));
-    std::fs::copy(source, &destination)?;
+    fs::copy(source, &destination)?;
     Ok((vec![destination], Some(id.into())))
 }
 
@@ -905,7 +906,7 @@ fn image_extension(path: &Path) -> Option<&'static str> {
             _ => {}
         }
     }
-    let bytes = std::fs::read(path).ok()?;
+    let bytes = fs::read(path).ok()?;
     if bytes.starts_with(b"\x89PNG\r\n\x1a\n") {
         Some("png")
     } else if bytes.starts_with(&[0xff, 0xd8, 0xff]) {
@@ -1058,7 +1059,7 @@ fn write_desktop(spec: &DesktopSpec<'_>) -> Result<PathBuf, Error> {
     let applications = paths::applications_dir();
     paths::ensure_dir(&applications)?;
     let path = applications.join(format!("{}.desktop", spec.id));
-    std::fs::write(&path, file.render())?;
+    fs::write(&path, file.render())?;
     Ok(path)
 }
 

@@ -71,7 +71,7 @@ pub fn render_kde_service_menu(exec_program: &str) -> Result<String, Error> {
         || exec_program.chars().any(|ch| ch.is_control() || ch == '\0')
     {
         return Err(Error::Desktop(
-            "invalid executable path for KDE service menu".to_owned(),
+            "invalid executable path for KDE service menu".into(),
         ));
     }
 

@@ -85,9 +85,9 @@ fn run(program: &str, args: &[&str]) -> Result<String, Error> {
     let output = Command::new(program)
         .args(args)
         .output()
-        .map_err(|error| Error::Other(format!("failed to run {program}: {error}")))?;
+        .map_err(|error| Error::msg(format!("failed to run {program}: {error}")))?;
     if !output.status.success() {
-        return Err(Error::Other(format!(
+        return Err(Error::msg(format!(
             "{program} exited with {}: {}",
             output.status,
             String::from_utf8_lossy(&output.stderr).trim()
@@ -108,8 +108,8 @@ fn parse_tabbed(text: &str, manager: &str, installed: bool) -> Vec<SystemPackage
             let summary = parts.next().map(str::trim).filter(|part| !part.is_empty());
             Some(SystemPackage {
                 name: name.to_owned().into(),
-                version: version.map(|v| v.to_owned().into()),
-                summary: summary.map(|v| v.to_owned().into()),
+                version: version.map(Into::into),
+                summary: summary.map(Into::into),
                 manager: manager.to_owned().into(),
                 installed,
             })

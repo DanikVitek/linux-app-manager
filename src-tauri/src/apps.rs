@@ -200,10 +200,9 @@ pub(crate) fn update_in_root(
         .or_else(|| find_desktop_file(&request.id, locale));
 
     if manifest.is_none() && existing_desktop_path.is_none() {
-        return Err(Error::NotFound(format!(
-            "no application found with id {}",
-            request.id
-        )));
+        return Err(Error::NotFound(
+            format!("no application found with id {}", request.id).into_boxed_str(),
+        ));
     }
 
     let target_id: Box<str> = match request.desktop_id.as_deref() {
@@ -693,8 +692,9 @@ fn cached_icon(state: &AppState, name: &str) -> Option<Box<str>> {
 pub fn uninstall(app: &AppHandle, id: &str) -> Result<(), Error> {
     let state = app.state::<AppState>();
     let install_root = state.install_root()?;
-    let manifest = registry::find(&install_root, id)
-        .ok_or_else(|| Error::NotFound(format!("no managed application with id {id}")))?;
+    let manifest = registry::find(&install_root, id).ok_or_else(|| {
+        Error::NotFound(format!("no managed application with id {id}").into_boxed_str())
+    })?;
     registry::remove(&manifest, &install_root)?;
     if let Some(icon_name) = manifest.icon_name.as_deref() {
         state.invalidate_icon(icon_name);

@@ -10,6 +10,10 @@ mod settings;
 mod state;
 mod util;
 
+pub use error::{
+    Error,
+    Result,
+};
 use tauri::{
     LogicalSize,
     Manager as _,
