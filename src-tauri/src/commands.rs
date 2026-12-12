@@ -130,6 +130,19 @@ pub async fn pick_bundle_file(app: AppHandle) -> Result<Option<String>, CommandE
         .map(|path| path.display().to_string()))
 }
 
+/// Open a native file picker for an application icon image.
+#[tauri::command]
+pub async fn pick_icon_file(app: AppHandle) -> Result<Option<String>, CommandError> {
+    let path = app
+        .dialog()
+        .file()
+        .add_filter("Images", &["png", "svg", "jpg", "jpeg"])
+        .blocking_pick_file();
+    Ok(path
+        .and_then(|path| path.into_path().ok())
+        .map(|path| path.display().to_string()))
+}
+
 /// Well-known installation locations, for display in settings.
 #[tauri::command]
 pub fn get_locations() -> Vec<(Box<str>, Box<str>)> {

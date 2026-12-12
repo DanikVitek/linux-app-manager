@@ -36,6 +36,7 @@ pub fn run() {
             commands::get_system_locale,
             commands::set_default_handler,
             commands::pick_bundle_file,
+            commands::pick_icon_file,
             commands::get_locations,
         ])
         .run(tauri::generate_context!())

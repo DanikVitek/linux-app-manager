@@ -332,6 +332,7 @@ pub fn App() -> impl IntoView {
             <InstallDialog
                 open=install_open
                 locale=locale.read_only()
+                apps=apps.read_only()
                 set_apps=apps.write_only()
                 set_error=error.write_only()
             />

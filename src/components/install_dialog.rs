@@ -26,11 +26,28 @@ enum InstallMode {
     Url,
 }
 
+/// Manual overrides for bundle properties.
+#[derive(Debug, Clone, Default)]
+struct InstallForm {
+    name: String,
+    version: String,
+    generic_name: String,
+    comment: String,
+    icon_path: String,
+    icon_name: String,
+    categories: String,
+    mime_types: String,
+    terminal: bool,
+    startup_wm_class: String,
+    update_target: String,
+}
+
 /// Modal dialog that inspects and installs a bundle.
 #[component]
 pub fn InstallDialog(
     open: RwSignal<bool>,
     locale: ReadSignal<Locale>,
+    apps: ReadSignal<Vec<AppInfo>>,
     set_apps: WriteSignal<Vec<AppInfo>>,
     set_error: WriteSignal<Option<String>>,
 ) -> impl IntoView {
@@ -41,6 +58,8 @@ pub fn InstallDialog(
     let (preview, set_preview) = signal(Option::<InstallPreview>::None);
     let (source, set_source) = signal(Option::<InstallSource>::None);
     let (chosen_executable, set_chosen_executable) = signal(Option::<String>::None);
+    let (form, set_form) = signal(InstallForm::default());
+    let (icon_path, set_icon_path) = signal(Option::<String>::None);
     let (busy, set_busy) = signal(false);
     let (local_error, set_local_error) = signal(Option::<String>::None);
 
@@ -76,6 +95,7 @@ pub fn InstallDialog(
             }
         });
     };
+
 
     let inspect = move |_| {
         let source = match build_source() {
@@ -113,11 +133,69 @@ pub fn InstallDialog(
         let Some(source) = source.get_untracked() else {
             return;
         };
+        let form = form.get_untracked();
+        let update_target = if form.update_target.is_empty() {
+            None
+        } else {
+            Some(form.update_target.clone())
+        };
         let options = InstallOptions {
-            name: None,
+            name: if form.name.is_empty() {
+                None
+            } else {
+                Some(form.name.into())
+            },
+            version: if form.version.is_empty() {
+                None
+            } else {
+                Some(form.version.into())
+            },
+            generic_name: if form.generic_name.is_empty() {
+                None
+            } else {
+                Some(form.generic_name.into())
+            },
+            comment: if form.comment.is_empty() {
+                None
+            } else {
+                Some(form.comment.into())
+            },
             executable: chosen_executable
                 .get_untracked()
                 .map(|s| s.into()),
+            icon_name: if form.icon_name.is_empty() {
+                None
+            } else {
+                Some(form.icon_name.into())
+            },
+            icon_path: if form.icon_path.is_empty() {
+                None
+            } else {
+                Some(form.icon_path.into())
+            },
+            categories: if form.categories.is_empty() {
+                Vec::new()
+            } else {
+                form.categories
+                    .split(',')
+                    .map(|s| s.trim().to_owned().into_boxed_str())
+                    .collect()
+            },
+            mime_types: if form.mime_types.is_empty() {
+                Vec::new()
+            } else {
+                form.mime_types
+                    .split(',')
+                    .map(|s| s.trim().to_owned().into_boxed_str())
+                    .collect()
+            },
+            terminal: if form.terminal { Some(true) } else { None },
+            startup_wm_class: if form.startup_wm_class.is_empty() {
+                None
+            } else {
+                Some(form.startup_wm_class.into())
+            },
+            update_target: update_target.map(|s| s.into()),
             ..Default::default()
         };
         set_busy.set(true);
@@ -146,6 +224,18 @@ pub fn InstallDialog(
         set_source.set(None);
         set_local_error.set(None);
     };
+
+    let update_target_options = Memo::new(move |_| {
+        let mut targets: Vec<(String, String)> = Vec::new();
+        for app in apps.get() {
+            targets.push((app.id.to_string(), app.name.to_string()));
+        }
+        targets
+    });
+
+    let has_suggested = Memo::new(move |_| {
+        preview.get().as_ref().and_then(|p| p.suggested_update_target.clone()).is_some()
+    });
 
     view! {
         <Show when=move || open.get()>
@@ -226,6 +316,26 @@ pub fn InstallDialog(
                                     .into_any()
                             }
                         }}
+
+                        {move || {
+                            match preview.get() {
+                                Some(preview) => properties_form(
+                                    locale,
+                                    form,
+                                    set_form,
+                                    preview,
+                                    update_target_options.get(),
+                                    has_suggested.get(),
+                                    icon_path,
+                                    set_icon_path,
+                                    set_local_error,
+                                    chosen_executable,
+                                    set_chosen_executable,
+                                )
+                                .into_any(),
+                                None => view! { <p></p> }.into_any(),
+                            }
+                        }}
                     </div>
 
                     <div class="modal-actions">
@@ -273,6 +383,224 @@ pub fn InstallDialog(
                 </div>
             </div>
         </Show>
+    }
+}
+
+/// Manual property override form.
+fn properties_form(
+    locale: ReadSignal<Locale>,
+    form: ReadSignal<InstallForm>,
+    set_form: WriteSignal<InstallForm>,
+    preview: InstallPreview,
+    update_target_options: Vec<(String, String)>,
+    has_suggested: bool,
+    icon_path: ReadSignal<Option<String>>,
+    set_icon_path: WriteSignal<Option<String>>,
+    set_local_error: WriteSignal<Option<String>>,
+    chosen_executable: ReadSignal<Option<String>>,
+    set_chosen_executable: WriteSignal<Option<String>>,
+) -> impl IntoView {
+    let suggested = preview.suggested_update_target.clone();
+
+    view! {
+        <section class="properties">
+            <h3>{move || t(locale.get(), "install.editProperties")}</h3>
+            <p class="muted">{move || t(locale.get(), "install.propertiesHint")}</p>
+
+            {if has_suggested {
+                view! {
+                    <div class="info">
+                        {move || t(locale.get(), "install.suggestedUpdate")}
+                        {view! {
+                            <strong>{suggested.clone().unwrap_or_default().to_string()}</strong>
+                        }}
+                    </div>
+                }
+                    .into_any()
+            } else {
+                view! { <p></p> }.into_any()
+            }}
+
+            <dl class="form-grid">
+                <dt>{move || t(locale.get(), "install.name")}</dt>
+                <dd>
+                    <input
+                        type="text"
+                        prop:value=move || form.get().name.clone()
+                        on:input=move |event| {
+                            set_form.update(|f| f.name = event_target_value(&event))
+                        }
+                    />
+                </dd>
+
+                <dt>{move || t(locale.get(), "install.version")}</dt>
+                <dd>
+                    <input
+                        type="text"
+                        prop:value=move || form.get().version.clone()
+                        on:input=move |event| {
+                            set_form.update(|f| f.version = event_target_value(&event))
+                        }
+                    />
+                </dd>
+
+                <dt>{move || t(locale.get(), "install.genericName")}</dt>
+                <dd>
+                    <input
+                        type="text"
+                        prop:value=move || form.get().generic_name.clone()
+                        on:input=move |event| {
+                            set_form.update(|f| f.generic_name = event_target_value(&event))
+                        }
+                    />
+                </dd>
+
+                <dt>{move || t(locale.get(), "install.comment")}</dt>
+                <dd>
+                    <input
+                        type="text"
+                        prop:value=move || form.get().comment.clone()
+                        on:input=move |event| {
+                            set_form.update(|f| f.comment = event_target_value(&event))
+                        }
+                    />
+                </dd>
+
+                <dt>{move || t(locale.get(), "install.executable")}</dt>
+                <dd>
+                    <select
+                        prop:value=move || chosen_executable.get().unwrap_or_default()
+                        on:change=move |event| {
+                            set_chosen_executable.set(Some(event_target_value(&event)))
+                        }
+                    >
+                        <option value=preview.executable.clone().unwrap_or_default().to_string()>
+                            {preview.executable.clone().unwrap_or_default().to_string()}
+                        </option>
+                        {preview
+                            .executable_candidates
+                            .iter()
+                            .map(|c| {
+                                view! {
+                                    <option value=c.to_string()>{c.to_string()}</option>
+                                }
+                            })
+                            .collect_view()}
+                    </select>
+                </dd>
+
+                <dt>{move || t(locale.get(), "install.iconFile")}</dt>
+                <dd class="field-row">
+                    <button on:click=move |_| {
+                        let set_icon_path = set_icon_path;
+                        let set_local_error = set_local_error;
+                        spawn_local(async move {
+                            match api::pick_icon_file().await {
+                                Ok(Some(path)) => {
+                                    set_icon_path.set(Some(path));
+                                    set_local_error.set(None);
+                                }
+                                Ok(None) => {}
+                                Err(error) => set_local_error.set(Some(error)),
+                            }
+                        })
+                    }>
+                        {move || t(locale.get(), "install.chooseFile")}
+                    </button>
+                    <span class="path">
+                        {move || icon_path.get().unwrap_or_default().to_string()}
+                    </span>
+                </dd>
+
+                <dt>{move || t(locale.get(), "install.iconName")}</dt>
+                <dd>
+                    <input
+                        type="text"
+                        prop:value=move || form.get().icon_name.clone()
+                        on:input=move |event| {
+                            set_form.update(|f| f.icon_name = event_target_value(&event))
+                        }
+                    />
+                </dd>
+
+                <dt>{move || t(locale.get(), "install.categories")}</dt>
+                <dd>
+                    <input
+                        type="text"
+                        spellcheck="false"
+                        prop:value=move || form.get().categories.clone()
+                        on:input=move |event| {
+                            set_form.update(|f| f.categories = event_target_value(&event))
+                        }
+                    />
+                </dd>
+
+                <dt>{move || t(locale.get(), "install.mimeTypes")}</dt>
+                <dd>
+                    <input
+                        type="text"
+                        spellcheck="false"
+                        prop:value=move || form.get().mime_types.clone()
+                        on:input=move |event| {
+                            set_form.update(|f| f.mime_types = event_target_value(&event))
+                        }
+                    />
+                </dd>
+
+                <dt>{move || t(locale.get(), "install.terminal")}</dt>
+                <dd class="check">
+                    <input
+                        type="checkbox"
+                        prop:checked=move || form.get().terminal
+                        on:change=move |event| {
+                            set_form.update(|f| f.terminal = event_target_checked(&event))
+                        }
+                    />
+                </dd>
+
+                <dt>{move || t(locale.get(), "install.startupWmClass")}</dt>
+                <dd>
+                    <input
+                        type="text"
+                        prop:value=move || form.get().startup_wm_class.clone()
+                        on:input=move |event| {
+                            set_form.update(|f| f.startup_wm_class = event_target_value(&event))
+                        }
+                    />
+                </dd>
+
+                <dt>{move || t(locale.get(), "install.replaceExisting")}</dt>
+                <dd>
+                    <select
+                        prop:value=move || form.get().update_target.clone()
+                        on:change=move |event| {
+                            set_form.update(|f| f.update_target = event_target_value(&event))
+                        }
+                    >
+                        <option value=""> {move || t(locale.get(), "install.replacePlaceholder")} </option>
+                        {if update_target_options.is_empty() {
+                            view! {
+                                <option disabled=true> {move || t(locale.get(), "install.noManagedApps")} </option>
+                            }
+                                .into_any()
+                        } else {
+                            update_target_options
+                                .iter()
+                                .map(|(id, name)| {
+                                    let selected = form.get().update_target == *id;
+                                    view! {
+                                        <option value=id.clone() selected=selected>
+                                            {name.clone()}
+                                        </option>
+                                    }
+                                })
+                                .collect_view()
+                                .into_any()
+                        }}
+                    </select>
+                </dd>
+            </dl>
+        </section>
     }
 }
 
