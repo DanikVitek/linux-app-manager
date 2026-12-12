@@ -18,10 +18,14 @@ Desktop application for managing Linux applications (AppImages, archive bundles,
   - `~/.config/mimeapps.list` (and existing `<desktop>-mimeapps.list`) — MIME default associations
 - **Standards adherence**: Follow Freedesktop specifications directly (XDG Base Directory, Desktop Entry, Icon Theme, MIME Applications Associations) rather than brittle desktop-specific shell wrappers.
 
-## Required Skills
+## Required Skills & MCP Servers
 
-- Use **`rust-skills`** when writing, reviewing, or refactoring Rust code.
-- Use **`jj-commit`** for Jujutsu (`.jj/`) repository operations.
+- **Skills**:
+  - Use **`rust-skills`** when writing, reviewing, or refactoring Rust code.
+  - Use **`jj-commit`** for Jujutsu (`.jj/`) repository operations.
+- **MCP servers**:
+  - Use **`rust-analyzer`** (`rust-analyzer-mcp`) for Rust navigation and static analysis: hover types, definitions, references, document symbols, safe renames, and diagnostics.
+  - Use **`VectorCraft`** for creating, editing, previewing (`render_preview`), and exporting vector graphics and app icons.
 
 ## Rust Coding Standards & Lints
 
@@ -69,6 +73,17 @@ Desktop application for managing Linux applications (AppImages, archive bundles,
 - **One property per test**: put each distinct property in its own separate `#[test]` function.
 - **Never delete `proptest-regressions/` directories** unless the test's input shape has genuinely changed.
 - Config writers touching shared user files must have thorough unit + property tests covering round-trip preservation, idempotency, deduplication, symlinks, permissions, read-only targets, and invalid input rejection.
+
+## Icons & Linux Bundling
+
+- **App icon workflow** (via **VectorCraft** MCP):
+  - Keep the canonical editable vector source in `assets/icon.vectorcraft` (512×512 artboard with transparent background; verify at 512px, 64px, and 32px via `render_preview`).
+  - Export scalable `src-tauri/icons/icon.svg` and a 1024×1024 RGBA PNG with `background: "transparent"`, then run `cargo tauri icon src-tauri/icons/icon.png` to regenerate the Linux raster icon set (`32x32.png`, `64x64.png`, `128x128.png`, `128x128@2x.png`, `icon.png`).
+  - Remove non-Linux generated outputs (`icon.icns`, `icon.ico`, `Square*Logo.png`, `StoreLogo.png`, `ios/`, `android/`) so `src-tauri/icons/` contains only Linux hicolor assets.
+- **Linux Tauri bundles** (`src-tauri/tauri.conf.json`):
+  - Configured targets: `["deb", "rpm", "appimage"]`.
+  - All three bundles install the hicolor PNG sizes plus `icon.svg` under `/usr/share/icons/hicolor/scalable/apps/linux-app-manager.svg` and use the bilingual (`en-US`/`uk-UA`) Freedesktop template `src-tauri/linux/linux-app-manager.desktop` (`StartupWMClass=linux-app-manager`).
+  - When modifying icons, desktop metadata, or bundling config, verify with `cargo tauri build` and `desktop-file-validate`.
 
 ## Formatting, Verification & VCS Workflow
 
