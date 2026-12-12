@@ -5,6 +5,7 @@ use std::path::{
     PathBuf,
 };
 
+use api_types::IndexSet;
 use serde::{
     Deserialize,
     Serialize,
@@ -39,7 +40,8 @@ pub struct Manifest {
     /// Icon basename used in the desktop entry, if any.
     #[serde(default)]
     pub icon_name: Option<Box<str>>,
-    pub mime_types: Vec<Box<str>>,
+    #[serde(default)]
+    pub mime_types: IndexSet<Box<str>>,
 }
 
 impl Manifest {

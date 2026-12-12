@@ -8,6 +8,7 @@ use std::path::{
 use api_types::{
     AppInfo,
     AppSource,
+    IndexSet,
     Settings,
     UpdateAppRequest,
     sanitize_category,
@@ -131,8 +132,8 @@ pub fn list(app: &AppHandle) -> Result<Vec<AppInfo>, Error> {
             comment: None,
             icon,
             icon_name: manifest.icon_name.clone(),
-            categories: Vec::new(),
-            desktop_categories: Vec::new(),
+            categories: IndexSet::new(),
+            desktop_categories: IndexSet::new(),
             source: match manifest.source {
                 registry::ManifestSource::AppImage => AppSource::ManagedAppImage,
                 registry::ManifestSource::Archive => AppSource::ManagedArchive,
@@ -278,15 +279,15 @@ pub(crate) fn update_in_root(
         }
     }
 
-    if let Some(raw_categories) = request.categories.as_deref() {
-        let mut clean_cats: Vec<Box<str>> = Vec::with_capacity(raw_categories.len());
+    if let Some(raw_categories) = request.categories.as_ref() {
+        let mut clean_cats: IndexSet<Box<str>> = IndexSet::with_capacity(raw_categories.len());
         for raw in raw_categories {
             if let Some(clean) = sanitize_category(raw)
                 && !clean_cats
                     .iter()
                     .any(|existing| existing.eq_ignore_ascii_case(&clean))
             {
-                clean_cats.push(clean);
+                clean_cats.insert(clean);
             }
         }
         if clean_cats.is_empty() {
@@ -301,13 +302,11 @@ pub(crate) fn update_in_root(
         }
     }
 
-    if let Some(raw_mimes) = request.mime_types.as_deref() {
-        let mut clean_mimes: Vec<Box<str>> = Vec::with_capacity(raw_mimes.len());
+    if let Some(raw_mimes) = request.mime_types.as_ref() {
+        let mut clean_mimes: IndexSet<Box<str>> = IndexSet::with_capacity(raw_mimes.len());
         for raw in raw_mimes {
-            if let Some(clean) = sanitize_mime_type(raw)
-                && !clean_mimes.contains(&clean)
-            {
-                clean_mimes.push(clean);
+            if let Some(clean) = sanitize_mime_type(raw) {
+                clean_mimes.insert(clean);
             }
         }
         if clean_mimes.is_empty() {
@@ -744,8 +743,13 @@ mod tests {
                         version: Some("4.4.1".into()),
                         generic_name: Some("Game Engine".into()),
                         comment: Some("Cross-platform game engine".into()),
-                        categories: Some(vec!["Development".into(), "IDE".into()]),
-                        mime_types: Some(vec!["application/x-godot-project".into()]),
+                        categories: Some(IndexSet::from([
+                            Box::from("Development"),
+                            Box::from("IDE"),
+                        ])),
+                        mime_types: Some(IndexSet::from([Box::from(
+                            "application/x-godot-project",
+                        )])),
                         terminal: Some(false),
                         startup_wm_class: Some("Godot".into()),
                         ..Default::default()
@@ -911,7 +915,7 @@ mod tests {
                         id: "messy-name-123".into(),
                         desktop_id: Some("clean-app".into()),
                         name: Some("Clean App".into()),
-                        categories: Some(vec!["Utility".into()]),
+                        categories: Some(IndexSet::from([Box::from("Utility")])),
                         ..Default::default()
                     },
                 )

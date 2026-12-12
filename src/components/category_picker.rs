@@ -2,6 +2,7 @@
 
 use api_types::{
     AppInfo,
+    IndexSet,
     MAX_CATEGORY_LEN,
     STANDARD_CATEGORIES,
     sanitize_category,
@@ -16,8 +17,11 @@ use crate::i18n::{
 
 /// Collect standard Freedesktop categories followed by sorted extra categories already
 /// present on installed applications or supplied in `extra`.
-pub fn collect_known_categories(apps: &[AppInfo], extra: &[Box<str>]) -> Vec<Box<str>> {
-    let mut standard: Vec<Box<str>> = STANDARD_CATEGORIES
+pub fn collect_known_categories(
+    apps: &[AppInfo],
+    extra: &IndexSet<Box<str>>,
+) -> IndexSet<Box<str>> {
+    let mut standard: IndexSet<Box<str>> = STANDARD_CATEGORIES
         .iter()
         .map(|&cat| Box::from(cat))
         .collect();
@@ -34,7 +38,9 @@ pub fn collect_known_categories(apps: &[AppInfo], extra: &[Box<str>]) -> Vec<Box
                 continue;
             }
             if !contains_ignore_ascii_case(&standard, cat)
-                && !contains_ignore_ascii_case(&extras, cat)
+                && !extras
+                    .iter()
+                    .any(|existing| existing.eq_ignore_ascii_case(cat))
             {
                 extras.push(cat.clone());
             }
@@ -45,7 +51,10 @@ pub fn collect_known_categories(apps: &[AppInfo], extra: &[Box<str>]) -> Vec<Box
         if cat.as_ref() == "Other" {
             continue;
         }
-        if !contains_ignore_ascii_case(&standard, cat) && !contains_ignore_ascii_case(&extras, cat)
+        if !contains_ignore_ascii_case(&standard, cat)
+            && !extras
+                .iter()
+                .any(|existing| existing.eq_ignore_ascii_case(cat))
         {
             extras.push(cat.clone());
         }
@@ -56,9 +65,11 @@ pub fn collect_known_categories(apps: &[AppInfo], extra: &[Box<str>]) -> Vec<Box
     standard
 }
 
-fn contains_ignore_ascii_case(list: &[Box<str>], needle: &str) -> bool {
-    list.iter()
-        .any(|existing| existing.eq_ignore_ascii_case(needle))
+fn contains_ignore_ascii_case(set: &IndexSet<Box<str>>, needle: &str) -> bool {
+    set.contains(needle)
+        || set
+            .iter()
+            .any(|existing| existing.eq_ignore_ascii_case(needle))
 }
 
 /// Tag picker for desktop categories: assigned chips plus a dropdown of unassigned
@@ -66,23 +77,31 @@ fn contains_ignore_ascii_case(list: &[Box<str>], needle: &str) -> bool {
 #[component]
 pub fn CategoryTagPicker(
     locale: ReadSignal<Locale>,
-    categories: RwSignal<Vec<Box<str>>>,
+    categories: RwSignal<IndexSet<Box<str>>>,
     menu_open: RwSignal<bool>,
-    known_categories: Memo<Vec<Box<str>>>,
+    known_categories: Memo<IndexSet<Box<str>>>,
 ) -> impl IntoView {
     let (custom_input, set_custom_input) = signal(String::new());
 
     let add_category = move |category: Box<str>| {
-        categories.update(|list| {
-            if !contains_ignore_ascii_case(list, &category) {
-                list.push(category);
+        categories.update(|set| {
+            if !contains_ignore_ascii_case(set, &category) {
+                set.insert(category);
             }
         });
     };
 
     let remove_category = move |target: Box<str>| {
-        categories.update(|list| {
-            list.retain(|existing| !existing.eq_ignore_ascii_case(&target));
+        categories.update(|set| {
+            if set.shift_remove(&target) {
+                return;
+            }
+            if let Some(index) = set
+                .iter()
+                .position(|existing| existing.eq_ignore_ascii_case(&target))
+            {
+                set.shift_remove_index(index);
+            }
         });
     };
 

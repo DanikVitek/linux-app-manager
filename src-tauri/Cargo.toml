@@ -19,6 +19,7 @@ base64 = { workspace = true }
 flate2 = { workspace = true }
 hashbrown = { workspace = true }
 imagesize = { workspace = true }
+indexmap = { workspace = true, features = ["serde"] }
 parking_lot = { workspace = true }
 reqwest = { workspace = true, default-features = false, features = ["blocking", "rustls"] }
 serde = { workspace = true, features = ["derive"] }

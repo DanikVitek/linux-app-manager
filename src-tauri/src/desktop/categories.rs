@@ -1,5 +1,7 @@
 //! Mapping of freedesktop categories to the main categories used for grouping.
 
+use api_types::IndexSet;
+
 /// Map a (possibly additional) category to its main category.
 pub fn main_for(category: &str) -> &'static str {
     match category {
@@ -36,16 +38,13 @@ pub fn main_for(category: &str) -> &'static str {
 }
 
 /// Main categories for a desktop entry, in the order they appear.
-pub fn main_categories(categories: &[Box<str>]) -> Vec<Box<str>> {
-    let mut result: Vec<Box<str>> = Vec::new();
+pub fn main_categories(categories: &IndexSet<Box<str>>) -> IndexSet<Box<str>> {
+    let mut result: IndexSet<Box<str>> = IndexSet::new();
     for category in categories {
-        let main = main_for(category);
-        if !result.iter().any(|existing| existing.as_ref() == main) {
-            result.push(main.into());
-        }
+        result.insert(main_for(category).into());
     }
     if result.is_empty() {
-        result.push("Other".into());
+        result.insert("Other".into());
     }
     result
 }

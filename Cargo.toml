@@ -7,6 +7,7 @@ license.workspace = true
 [dependencies]
 api-types = { workspace = true }
 console_error_panic_hook = { workspace = true }
+indexmap = { workspace = true }
 js-sys = { workspace = true }
 leptos = { workspace = true, features = ["csr"] }
 serde = { workspace = true, features = ["derive"] }
@@ -34,12 +35,13 @@ console_error_panic_hook = "0.1.7"
 flate2 = "1.1.11"
 hashbrown = "0.17.2"
 imagesize = "0.15.0"
+indexmap = "2.15.0"
 js-sys = "0.3.107"
 leptos = "0.8.23"
 parking_lot = "0.13.0"
 proptest = "1.12.0"
 reqwest = "0.13.5"
-serde = "1.0.229"
+serde = "1.0.230"
 serde-wasm-bindgen = "0.6.5"
 serde_json = "1.0.157"
 sha2 = "0.11.3"

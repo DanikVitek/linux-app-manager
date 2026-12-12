@@ -6,6 +6,7 @@
 //! Immutable strings are stored as `Box<str>` to avoid carrying around
 //! unused allocation capacity. Serialization is identical to `String`.
 
+pub use indexmap::IndexSet;
 use serde::{
     Deserialize,
     Serialize,
@@ -226,16 +227,16 @@ pub struct AppInfo {
     pub icon_name: Option<Box<str>>,
     /// Freedesktop main category ids, e.g. `Development`.
     #[serde(default)]
-    pub categories: Vec<Box<str>>,
+    pub categories: IndexSet<Box<str>>,
     /// Raw desktop entry categories as declared in the `.desktop` file.
     #[serde(default)]
-    pub desktop_categories: Vec<Box<str>>,
+    pub desktop_categories: IndexSet<Box<str>>,
     pub source: AppSource,
     pub version: Option<Box<str>>,
     pub executable: Option<Box<str>>,
     /// MIME types and URI schemes handled by the application.
     #[serde(default)]
-    pub mime_types: Vec<Box<str>>,
+    pub mime_types: IndexSet<Box<str>>,
     #[serde(default)]
     pub terminal: bool,
     pub startup_wm_class: Option<Box<str>>,
@@ -300,10 +301,10 @@ pub struct InstallOptions {
     pub icon_path: Option<Box<str>>,
     /// Override the detected desktop categories (`None` keeps detected).
     #[serde(default)]
-    pub categories: Option<Vec<Box<str>>>,
+    pub categories: Option<IndexSet<Box<str>>>,
     /// Override the detected MIME types (`None` keeps detected).
     #[serde(default)]
-    pub mime_types: Option<Vec<Box<str>>>,
+    pub mime_types: Option<IndexSet<Box<str>>>,
     /// Override whether the application runs in a terminal.
     pub terminal: Option<bool>,
     /// Override the detected startup WM class.
@@ -335,9 +336,9 @@ pub struct InstallPreview {
     /// Icon encoded as a `data:` URL.
     pub icon: Option<Box<str>>,
     #[serde(default)]
-    pub categories: Vec<Box<str>>,
+    pub categories: IndexSet<Box<str>>,
     #[serde(default)]
-    pub mime_types: Vec<Box<str>>,
+    pub mime_types: IndexSet<Box<str>>,
     #[serde(default)]
     pub terminal: bool,
     pub startup_wm_class: Option<Box<str>>,
@@ -388,10 +389,10 @@ pub struct UpdateAppRequest {
     pub icon_name: Option<Box<str>>,
     /// Replacement desktop categories (`None` keeps existing).
     #[serde(default)]
-    pub categories: Option<Vec<Box<str>>>,
+    pub categories: Option<IndexSet<Box<str>>>,
     /// Replacement MIME types (`None` keeps existing).
     #[serde(default)]
-    pub mime_types: Option<Vec<Box<str>>>,
+    pub mime_types: Option<IndexSet<Box<str>>>,
     /// Override whether the application runs in a terminal.
     pub terminal: Option<bool>,
     /// New `StartupWMClass`; `Some("")` clears it.

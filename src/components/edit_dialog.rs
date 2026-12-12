@@ -2,6 +2,7 @@
 
 use api_types::{
     AppInfo,
+    IndexSet,
     MAX_DESKTOP_ID_LEN,
     UpdateAppRequest,
     sanitize_desktop_id,
@@ -61,8 +62,8 @@ impl EditForm {
     fn into_request(
         self,
         original: &AppInfo,
-        categories: Vec<Box<str>>,
-        mime_types: Vec<Box<str>>,
+        categories: IndexSet<Box<str>>,
+        mime_types: IndexSet<Box<str>>,
     ) -> UpdateAppRequest {
         let desktop_id = if original.can_rename {
             let trimmed = self.desktop_id.trim();
@@ -130,8 +131,8 @@ pub fn EditAppDialog(
     set_error: WriteSignal<Option<String>>,
 ) -> impl IntoView {
     let form = RwSignal::new(EditForm::default());
-    let categories = RwSignal::new(Vec::<Box<str>>::new());
-    let mime_types = RwSignal::new(Vec::<Box<str>>::new());
+    let categories = RwSignal::new(IndexSet::<Box<str>>::new());
+    let mime_types = RwSignal::new(IndexSet::<Box<str>>::new());
     let cat_menu_open = RwSignal::new(false);
     let (busy, set_busy) = signal(false);
     let (local_error, set_local_error) = signal(Option::<String>::None);

@@ -13,6 +13,7 @@ use api_types::{
     AppInfo,
     AppSource,
     BundleKind,
+    IndexSet,
     InstallOptions,
     InstallPreview,
     InstallRequest,
@@ -50,8 +51,8 @@ struct Analysis {
     generic_name: Option<Box<str>>,
     comment: Option<Box<str>>,
     version: Option<Box<str>>,
-    categories: Vec<Box<str>>,
-    mime_types: Vec<Box<str>>,
+    categories: IndexSet<Box<str>>,
+    mime_types: IndexSet<Box<str>>,
     terminal: bool,
     startup_wm_class: Option<Box<str>>,
     desktop_path: Option<PathBuf>,
@@ -198,14 +199,14 @@ pub fn install(
         let comment = options.comment.clone().or(analysis.comment.clone());
         let categories = match &options.categories {
             Some(custom) => {
-                let mut sanitized: Vec<Box<str>> = Vec::with_capacity(custom.len());
+                let mut sanitized: IndexSet<Box<str>> = IndexSet::with_capacity(custom.len());
                 for raw in custom {
                     if let Some(clean) = api_types::sanitize_category(raw)
                         && !sanitized
                             .iter()
                             .any(|existing| existing.eq_ignore_ascii_case(&clean))
                     {
-                        sanitized.push(clean);
+                        sanitized.insert(clean);
                     }
                 }
                 sanitized
@@ -214,12 +215,10 @@ pub fn install(
         };
         let mime_types = match &options.mime_types {
             Some(custom) => {
-                let mut sanitized: Vec<Box<str>> = Vec::with_capacity(custom.len());
+                let mut sanitized: IndexSet<Box<str>> = IndexSet::with_capacity(custom.len());
                 for raw in custom {
-                    if let Some(clean) = api_types::sanitize_mime_type(raw)
-                        && !sanitized.contains(&clean)
-                    {
-                        sanitized.push(clean);
+                    if let Some(clean) = api_types::sanitize_mime_type(raw) {
+                        sanitized.insert(clean);
                     }
                 }
                 sanitized
@@ -931,8 +930,8 @@ struct DesktopSpec<'a> {
     bin_link: &'a Path,
     icon_name: Option<&'a str>,
     terminal: bool,
-    categories: &'a [Box<str>],
-    mime_types: &'a [Box<str>],
+    categories: &'a IndexSet<Box<str>>,
+    mime_types: &'a IndexSet<Box<str>>,
     startup_wm_class: Option<&'a str>,
     desktop: Option<&'a DesktopFile>,
     executable: &'a Path,
@@ -1370,8 +1369,8 @@ mod tests {
                     generic_name: Some("Code Editor".into()),
                     comment: Some("Custom comment".into()),
                     icon_name: Some("utilities-terminal".into()),
-                    categories: Some(vec!["Game".into()]),
-                    mime_types: Some(vec!["x-scheme-handler/custom".into()]),
+                    categories: Some(IndexSet::from([Box::from("Game")])),
+                    mime_types: Some(IndexSet::from([Box::from("x-scheme-handler/custom")])),
                     terminal: Some(true),
                     ..Default::default()
                 };
@@ -1460,7 +1459,7 @@ mod tests {
                 assert_eq!(preview.startup_wm_class.as_deref(), Some("acme-editor"));
                 assert_eq!(
                     preview.categories,
-                    vec![Box::<str>::from("Development"), Box::<str>::from("IDE")]
+                    IndexSet::from([Box::from("Development"), Box::from("IDE")])
                 );
             },
         );
@@ -1607,7 +1606,7 @@ mod tests {
                     analysis.startup_wm_class.as_deref(),
                     startup_wm_class.as_deref()
                 );
-                let expected_cats: Vec<Box<str>> =
+                let expected_cats: IndexSet<Box<str>> =
                     categories.iter().map(|s| Box::from(s.as_str())).collect();
                 prop_assert_eq!(analysis.categories, expected_cats);
             }

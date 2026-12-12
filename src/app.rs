@@ -90,11 +90,9 @@ pub fn App() -> impl IntoView {
             .into_iter()
             .filter(|app| {
                 (!managed_only || app.managed)
-                    && category.as_ref().is_none_or(|wanted| {
-                        app.categories
-                            .iter()
-                            .any(|found| found.as_ref() == wanted.as_str())
-                    })
+                    && category
+                        .as_ref()
+                        .is_none_or(|wanted| app.categories.contains(wanted.as_str()))
                     && (query.is_empty()
                         || app.name.to_lowercase().contains(&query)
                         || app.id.to_lowercase().contains(&query)
@@ -413,10 +411,17 @@ fn DetailsPanel(
     let version = app.version.clone().unwrap_or_else(|| "–".into());
     let executable = app.executable.clone().unwrap_or_else(|| "–".into());
     let desktop_file = app.desktop_file.clone().unwrap_or_else(|| "–".into());
-    let categories = if app.desktop_categories.is_empty() {
-        app.categories.join(", ")
-    } else {
-        app.desktop_categories.join(", ")
+    let categories = {
+        let source = if app.desktop_categories.is_empty() {
+            &app.categories
+        } else {
+            &app.desktop_categories
+        };
+        source
+            .iter()
+            .map(Box::as_ref)
+            .collect::<Vec<_>>()
+            .join(", ")
     };
     let mime_types = app.mime_types.clone();
     let managed = app.managed;

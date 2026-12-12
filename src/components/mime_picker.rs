@@ -1,6 +1,7 @@
 //! Reusable MIME type / URI scheme list editor.
 
 use api_types::{
+    IndexSet,
     MAX_MIME_TYPE_LEN,
     sanitize_mime_type,
 };
@@ -15,7 +16,7 @@ use crate::i18n::{
 #[component]
 pub fn MimeTypeEditor(
     locale: ReadSignal<Locale>,
-    mime_types: RwSignal<Vec<Box<str>>>,
+    mime_types: RwSignal<IndexSet<Box<str>>>,
 ) -> impl IntoView {
     let (draft, set_draft) = signal(String::new());
 
@@ -24,23 +25,21 @@ pub fn MimeTypeEditor(
         let Some(clean) = sanitize_mime_type(&raw) else {
             return;
         };
-        mime_types.update(|list| {
-            if !list.contains(&clean) {
-                list.push(clean);
-            }
+        mime_types.update(|set| {
+            set.insert(clean);
         });
         set_draft.set(String::new());
     };
 
     let remove_mime = move |target: Box<str>| {
-        mime_types.update(|list| {
-            list.retain(|existing| existing != &target);
+        mime_types.update(|set| {
+            set.shift_remove(&target);
         });
     };
 
     view! {
         <div class="mime-editor">
-            <Show when=move || !mime_types.with(Vec::is_empty)>
+            <Show when=move || !mime_types.with(IndexSet::is_empty)>
                 <div class="tag-list">
                     <For each=move || mime_types.get() key=|mime| mime.clone() let:mime>
                         {

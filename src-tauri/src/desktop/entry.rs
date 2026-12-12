@@ -6,6 +6,8 @@ use std::path::{
     PathBuf,
 };
 
+use api_types::IndexSet;
+
 /// A parsed desktop file: groups of key/value pairs.
 #[derive(Debug, Clone, Default)]
 pub struct DesktopFile {
@@ -23,8 +25,8 @@ pub struct DesktopEntry {
     pub comment: Option<Box<str>>,
     pub icon: Option<Box<str>>,
     pub exec: Option<Box<str>>,
-    pub categories: Vec<Box<str>>,
-    pub mime_types: Vec<Box<str>>,
+    pub categories: IndexSet<Box<str>>,
+    pub mime_types: IndexSet<Box<str>>,
     pub terminal: bool,
     pub startup_wm_class: Option<Box<str>>,
     pub no_display: bool,
@@ -209,14 +211,14 @@ fn is_true(value: Option<&str>) -> bool {
     value.is_some_and(|value| value.eq_ignore_ascii_case("true"))
 }
 
-/// Split a semicolon-separated desktop value.
-pub fn list_value(value: Option<&str>) -> Vec<Box<str>> {
+/// Split a semicolon-separated desktop value into a deduplicated, insertion-ordered set.
+pub fn list_value(value: Option<&str>) -> IndexSet<Box<str>> {
     let parts = value.unwrap_or_default();
-    let mut out: Vec<Box<str>> = Vec::with_capacity(parts.split(';').count());
+    let mut out: IndexSet<Box<str>> = IndexSet::new();
     for part in parts.split(';') {
         let part = part.trim();
         if !part.is_empty() {
-            out.push(part.into());
+            out.insert(part.into());
         }
     }
     out
@@ -515,8 +517,26 @@ NoDisplay=false
             ) {
                 let joined = format!("{};", items.join(";"));
                 let parsed = list_value(Some(&joined));
-                let expected: Vec<Box<str>> = items.into_iter().map(Into::into).collect();
+                let expected: IndexSet<Box<str>> = items.into_iter().map(Into::into).collect();
                 prop_assert_eq!(parsed, expected);
+            }
+
+            #[test]
+            fn list_value_deduplicates_preserving_first_order(
+                items in prop::collection::vec("[A-Za-z0-9/_+-]{1,8}", 1..10)
+            ) {
+                let doubled: Vec<String> = items.iter().chain(items.iter()).cloned().collect();
+                let joined = format!("{};", doubled.join(";"));
+                let parsed = list_value(Some(&joined));
+                let expected_order: Vec<Box<str>> = {
+                    let mut seen: IndexSet<Box<str>> = IndexSet::new();
+                    for item in items {
+                        seen.insert(item.into());
+                    }
+                    seen.into_iter().collect()
+                };
+                let actual_order: Vec<Box<str>> = parsed.into_iter().collect();
+                prop_assert_eq!(actual_order, expected_order);
             }
 
             #[test]

@@ -3,6 +3,7 @@
 use api_types::{
     AppInfo,
     BundleKind,
+    IndexSet,
     InstallOptions,
     InstallPreview,
     InstallRequest,
@@ -79,8 +80,8 @@ impl InstallForm {
     fn into_options(
         self,
         preview: &InstallPreview,
-        categories: Vec<Box<str>>,
-        mime_types: Vec<Box<str>>,
+        categories: IndexSet<Box<str>>,
+        mime_types: IndexSet<Box<str>>,
     ) -> InstallOptions {
         InstallOptions {
             name: override_text(&self.name, Some(&preview.name)),
@@ -118,8 +119,8 @@ pub fn InstallDialog(
     let (preview, set_preview) = signal(Option::<InstallPreview>::None);
     let (source, set_source) = signal(Option::<InstallSource>::None);
     let form = RwSignal::new(InstallForm::default());
-    let categories = RwSignal::new(Vec::<Box<str>>::new());
-    let mime_types = RwSignal::new(Vec::<Box<str>>::new());
+    let categories = RwSignal::new(IndexSet::<Box<str>>::new());
+    let mime_types = RwSignal::new(IndexSet::<Box<str>>::new());
     let cat_menu_open = RwSignal::new(false);
     let (busy, set_busy) = signal(false);
     let (local_error, set_local_error) = signal(Option::<String>::None);
@@ -128,8 +129,8 @@ pub fn InstallDialog(
         set_preview.set(None);
         set_source.set(None);
         form.set(InstallForm::default());
-        categories.set(Vec::new());
-        mime_types.set(Vec::new());
+        categories.set(IndexSet::new());
+        mime_types.set(IndexSet::new());
         cat_menu_open.set(false);
         set_local_error.set(None);
     };
@@ -418,10 +419,10 @@ fn PreviewForm(
     preview: InstallPreview,
     locale: ReadSignal<Locale>,
     form: RwSignal<InstallForm>,
-    categories: RwSignal<Vec<Box<str>>>,
-    mime_types: RwSignal<Vec<Box<str>>>,
+    categories: RwSignal<IndexSet<Box<str>>>,
+    mime_types: RwSignal<IndexSet<Box<str>>>,
     cat_menu_open: RwSignal<bool>,
-    known_categories: Memo<Vec<Box<str>>>,
+    known_categories: Memo<IndexSet<Box<str>>>,
     managed_apps: Vec<(Box<str>, Box<str>)>,
     set_local_error: WriteSignal<Option<String>>,
 ) -> impl IntoView {
