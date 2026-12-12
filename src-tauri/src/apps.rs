@@ -412,9 +412,13 @@ pub(crate) fn update_in_root(
                 old_executable.clone()
             };
 
-            let can_move_bin = old_bin_link != new_bin_link
-                && !new_bin_link.exists()
-                && !new_bin_link.is_symlink();
+            // Allow migrating the bin symlink when the target path is free or only holds a
+            // dangling symlink (target missing), while never clobbering a live binary/symlink.
+            let is_dangling_bin = new_bin_link.is_symlink() && !new_bin_link.exists();
+            let replaced_dangling_target = is_dangling_bin
+                .then(|| std::fs::read_link(&new_bin_link).ok())
+                .flatten();
+            let can_move_bin = old_bin_link != new_bin_link && !new_bin_link.exists();
             let final_bin_link = if can_move_bin {
                 new_bin_link.clone()
             } else {
@@ -428,6 +432,9 @@ pub(crate) fn update_in_root(
             let migrate_result = (|| -> Result<(), Error> {
                 paths::ensure_dir(&bin_dir)?;
                 if can_move_bin {
+                    if final_bin_link.is_symlink() {
+                        std::fs::remove_file(&final_bin_link)?;
+                    }
                     std::os::unix::fs::symlink(&final_executable, &final_bin_link)?;
                 } else if can_move_payload && final_bin_link.is_symlink() {
                     let _ = std::fs::remove_file(&final_bin_link);
@@ -477,6 +484,9 @@ pub(crate) fn update_in_root(
                 let _ = std::fs::remove_file(&target_desktop_path);
                 if can_move_bin {
                     let _ = std::fs::remove_file(&final_bin_link);
+                    if let Some(dangling_target) = replaced_dangling_target {
+                        let _ = std::os::unix::fs::symlink(dangling_target, &final_bin_link);
+                    }
                 } else if can_move_payload && old_bin_link.is_symlink() {
                     let _ = std::fs::remove_file(&old_bin_link);
                     let _ = std::os::unix::fs::symlink(&old_executable, &old_bin_link);
@@ -878,6 +888,76 @@ mod tests {
                 registry::remove(&manifest, &install_root).unwrap();
                 // Uninstalling must not delete the pre-existing user binary.
                 assert!(existing_bin.is_file());
+            },
+        );
+    }
+
+    #[test]
+    fn replaces_dangling_symlink_when_renaming_managed_app() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path();
+        let home = root.join("home");
+        let data = home.join(".local/share");
+        let bin = home.join(".local/bin");
+        let config = home.join(".config");
+        let cache = home.join(".cache");
+        std::fs::create_dir_all(&data).unwrap();
+        std::fs::create_dir_all(&bin).unwrap();
+        let archive = make_godot_archive(root);
+        let install_root = home.join(".local/opt");
+
+        // Pre-existing dangling symlink at ~/.local/bin/godot pointing to a removed binary.
+        let dangling_bin = bin.join("godot");
+        std::os::unix::fs::symlink(root.join("nonexistent-godot"), &dangling_bin).unwrap();
+        assert!(dangling_bin.is_symlink());
+        assert!(!dangling_bin.exists());
+
+        let home_s = home.to_str().unwrap().to_owned();
+        let data_s = data.to_str().unwrap().to_owned();
+        let config_s = config.to_str().unwrap().to_owned();
+        let cache_s = cache.to_str().unwrap().to_owned();
+
+        temp_env::with_vars(
+            [
+                ("HOME", Some(home_s.as_str())),
+                ("XDG_DATA_HOME", Some(data_s.as_str())),
+                ("XDG_CONFIG_HOME", Some(config_s.as_str())),
+                ("XDG_CACHE_HOME", Some(cache_s.as_str())),
+            ],
+            || {
+                let installed = install::install(
+                    &install_root,
+                    None,
+                    InstallRequest {
+                        source: InstallSource::File(archive.display().to_string().into()),
+                        options: InstallOptions::default(),
+                    },
+                )
+                .unwrap();
+                let old_id = installed.id.clone();
+
+                let (updated, _) = update_in_root(
+                    &install_root,
+                    None,
+                    UpdateAppRequest {
+                        id: old_id.clone(),
+                        desktop_id: Some("godot".into()),
+                        name: Some("Godot".into()),
+                        ..Default::default()
+                    },
+                )
+                .unwrap();
+
+                assert_eq!(updated.id.as_ref(), "godot");
+                let manifest = registry::find(&install_root, "godot").unwrap();
+                assert_eq!(manifest.bin_link, dangling_bin);
+                assert!(manifest.bin_link.is_symlink());
+                assert!(manifest.bin_link.exists());
+                assert_eq!(
+                    std::fs::read_link(&manifest.bin_link).unwrap(),
+                    manifest.executable
+                );
+                assert!(!bin.join(old_id.as_ref()).exists());
             },
         );
     }
