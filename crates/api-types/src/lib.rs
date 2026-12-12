@@ -27,6 +27,46 @@ pub const STANDARD_CATEGORIES: &[&str] = &[
     "Utility",
 ];
 
+/// Whether `category` is one of the standard main categories (or the `"Other"` fallback).
+pub fn is_standard_category(category: &str) -> bool {
+    category == "Other" || STANDARD_CATEGORIES.contains(&category)
+}
+
+/// Collect deduplicated standard main categories across `apps`, sorted alphabetically
+/// with `"Other"` always placed last when present.
+pub fn standard_categories(apps: &[AppInfo]) -> Vec<Box<str>> {
+    let mut found = std::collections::BTreeSet::<Box<str>>::new();
+    let mut has_other = false;
+    for app in apps {
+        for category in &app.categories {
+            if category.as_ref() == "Other" {
+                has_other = true;
+            } else {
+                found.insert(category.clone());
+            }
+        }
+    }
+    let mut out: Vec<Box<str>> = Vec::with_capacity(found.len() + usize::from(has_other));
+    out.extend(found);
+    if has_other {
+        out.push(Box::from("Other"));
+    }
+    out
+}
+
+/// Collect sorted, deduplicated non-standard categories declared across `apps`.
+pub fn extra_categories(apps: &[AppInfo]) -> Vec<Box<str>> {
+    let mut found = std::collections::BTreeSet::<Box<str>>::new();
+    for app in apps {
+        for category in &app.desktop_categories {
+            if !is_standard_category(category) {
+                found.insert(category.clone());
+            }
+        }
+    }
+    found.into_iter().collect()
+}
+
 /// Maximum length of a sanitized desktop category identifier.
 pub const MAX_CATEGORY_LEN: usize = 64;
 
@@ -548,5 +588,169 @@ mod tests {
                 prop_assert_eq!(twice.as_deref(), Some(clean.as_ref()));
             }
         }
+
+        #[test]
+        fn extra_categories_never_contains_standard_or_other(
+            app_cats in prop::collection::vec(
+                prop::collection::vec(arb_category(), 0..=6),
+                0..=8,
+            )
+        ) {
+            let apps = apps_with_desktop_categories(app_cats);
+            for cat in extra_categories(&apps) {
+                prop_assert!(!is_standard_category(&cat));
+            }
+        }
+
+        #[test]
+        fn extra_categories_contains_every_non_standard_desktop_category(
+            app_cats in prop::collection::vec(
+                prop::collection::vec(arb_category(), 0..=6),
+                0..=8,
+            )
+        ) {
+            let apps = apps_with_desktop_categories(app_cats);
+            let extras = extra_categories(&apps);
+            for app in &apps {
+                for cat in &app.desktop_categories {
+                    if !is_standard_category(cat) {
+                        prop_assert!(extras.contains(cat));
+                    }
+                }
+            }
+        }
+
+        #[test]
+        fn extra_categories_is_strictly_sorted_and_unique(
+            app_cats in prop::collection::vec(
+                prop::collection::vec(arb_category(), 0..=6),
+                0..=8,
+            )
+        ) {
+            let apps = apps_with_desktop_categories(app_cats);
+            let extras = extra_categories(&apps);
+            for pair in extras.windows(2) {
+                prop_assert!(pair[0] < pair[1]);
+            }
+        }
+
+        #[test]
+        fn standard_categories_places_other_last(
+            app_cats in prop::collection::vec(
+                prop::collection::vec(arb_standard_or_other(), 0..=6),
+                0..=8,
+            )
+        ) {
+            let apps = apps_with_main_categories(app_cats);
+            let stds = standard_categories(&apps);
+            if let Some(pos) = stds.iter().position(|cat| cat.as_ref() == "Other") {
+                prop_assert_eq!(pos, stds.len() - 1);
+            }
+        }
+
+        #[test]
+        fn standard_categories_non_other_elements_are_sorted_and_unique(
+            app_cats in prop::collection::vec(
+                prop::collection::vec(arb_standard_or_other(), 0..=6),
+                0..=8,
+            )
+        ) {
+            let apps = apps_with_main_categories(app_cats);
+            let stds = standard_categories(&apps);
+            let non_other: Vec<&Box<str>> = stds
+                .iter()
+                .filter(|cat| cat.as_ref() != "Other")
+                .collect();
+            for pair in non_other.windows(2) {
+                prop_assert!(pair[0] < pair[1]);
+            }
+        }
+
+        #[test]
+        fn standard_categories_contains_every_app_main_category(
+            app_cats in prop::collection::vec(
+                prop::collection::vec(arb_standard_or_other(), 0..=6),
+                0..=8,
+            )
+        ) {
+            let apps = apps_with_main_categories(app_cats);
+            let stds = standard_categories(&apps);
+            for app in &apps {
+                for cat in &app.categories {
+                    prop_assert!(stds.contains(cat));
+                }
+            }
+        }
+    }
+
+    fn arb_standard_or_other() -> impl Strategy<Value = String> {
+        prop_oneof![
+            prop::sample::select(STANDARD_CATEGORIES).prop_map(str::to_owned),
+            Just("Other".to_owned()),
+        ]
+    }
+
+    fn apps_with_main_categories(app_cats: Vec<Vec<String>>) -> Vec<AppInfo> {
+        app_cats
+            .into_iter()
+            .enumerate()
+            .map(|(idx, cats)| AppInfo {
+                id: format!("app-{idx}").into(),
+                name: format!("App {idx}").into(),
+                generic_name: None,
+                comment: None,
+                icon: None,
+                icon_name: None,
+                categories: cats.into_iter().map(Box::from).collect(),
+                desktop_categories: IndexSet::new(),
+                source: AppSource::DesktopEntry,
+                version: None,
+                executable: None,
+                mime_types: IndexSet::new(),
+                default_mime_types: IndexSet::new(),
+                terminal: false,
+                startup_wm_class: None,
+                desktop_file: None,
+                bin_link: None,
+                managed: false,
+                can_rename: false,
+            })
+            .collect()
+    }
+
+    fn arb_category() -> impl Strategy<Value = String> {
+        prop_oneof![
+            prop::sample::select(STANDARD_CATEGORIES).prop_map(str::to_owned),
+            Just("Other".to_owned()),
+            "[A-Za-z0-9_-]{1,20}",
+        ]
+    }
+
+    fn apps_with_desktop_categories(app_cats: Vec<Vec<String>>) -> Vec<AppInfo> {
+        app_cats
+            .into_iter()
+            .enumerate()
+            .map(|(idx, cats)| AppInfo {
+                id: format!("app-{idx}").into(),
+                name: format!("App {idx}").into(),
+                generic_name: None,
+                comment: None,
+                icon: None,
+                icon_name: None,
+                categories: IndexSet::new(),
+                desktop_categories: cats.into_iter().map(Box::from).collect(),
+                source: AppSource::DesktopEntry,
+                version: None,
+                executable: None,
+                mime_types: IndexSet::new(),
+                default_mime_types: IndexSet::new(),
+                terminal: false,
+                startup_wm_class: None,
+                desktop_file: None,
+                bin_link: None,
+                managed: false,
+                can_rename: false,
+            })
+            .collect()
     }
 }

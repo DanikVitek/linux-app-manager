@@ -1,13 +1,14 @@
 //! Main application shell: navigation, application list and details panel.
 
 use std::collections::BTreeMap;
-use std::collections::btree_set::BTreeSet;
 
 use api_types::{
     AppInfo,
     AppSource,
     Settings,
     UpdateAppRequest,
+    extra_categories,
+    standard_categories,
 };
 use leptos::either::either;
 use leptos::prelude::*;
@@ -41,6 +42,12 @@ enum ActiveView {
     Settings,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum CategoryFilter {
+    Standard(Box<str>),
+    Extra(Box<str>),
+}
+
 #[component]
 pub fn App() -> impl IntoView {
     let apps = RwSignal::new(Vec::<AppInfo>::new());
@@ -49,7 +56,9 @@ pub fn App() -> impl IntoView {
     let (query, set_query) = signal(String::new());
     let (section, set_section) = signal(Section::Installed);
     let selected_id = RwSignal::new(Option::<Box<str>>::None);
-    let (category_filter, set_category_filter) = signal(Option::<String>::None);
+    let (category_filter, set_category_filter) = signal(Option::<CategoryFilter>::None);
+    let extra_categories_open = RwSignal::new(false);
+    let extra_category_query = RwSignal::new(String::new());
     let (locations, set_locations) = signal(Vec::<(String, String)>::new());
     let install_open = RwSignal::new(false);
     let edit_target = RwSignal::new(Option::<AppInfo>::None);
@@ -197,10 +206,17 @@ pub fn App() -> impl IntoView {
         apps.get()
             .into_iter()
             .filter(|app| {
+                let matches_category = match category.as_ref() {
+                    None => true,
+                    Some(CategoryFilter::Standard(wanted)) => {
+                        app.categories.contains(wanted.as_ref())
+                    }
+                    Some(CategoryFilter::Extra(wanted)) => {
+                        app.desktop_categories.contains(wanted.as_ref())
+                    }
+                };
                 (!managed_only || app.managed)
-                    && category
-                        .as_ref()
-                        .is_none_or(|wanted| app.categories.contains(wanted.as_str()))
+                    && matches_category
                     && (query.is_empty()
                         || app.name.to_lowercase().contains(&query)
                         || app.id.to_lowercase().contains(&query)
@@ -236,22 +252,33 @@ pub fn App() -> impl IntoView {
         groups
     });
 
-    let category_options = Memo::new(move |_| {
-        let mut found = BTreeSet::new();
-        for app in apps.get() {
-            for category in app.categories {
-                found.insert(category);
-            }
+    let category_options = Memo::new(move |_| standard_categories(&apps.get()));
+
+    let extra_category_options = Memo::new(move |_| extra_categories(&apps.get()));
+
+    let filtered_extra_categories = Memo::new(move |_| {
+        let filter = extra_category_query.get().trim().to_lowercase();
+        let all = extra_category_options.get();
+        if filter.is_empty() {
+            all
+        } else {
+            all.into_iter()
+                .filter(|cat| cat.to_lowercase().contains(&filter))
+                .collect()
         }
-        found
     });
 
     Effect::new(move |_| {
-        let available = category_options.get();
-        if let Some(current) = category_filter.get_untracked()
-            && !available.contains(current.as_str())
-        {
-            set_category_filter.set(None);
+        let standard = category_options.get();
+        let extras = extra_category_options.get();
+        match category_filter.get_untracked() {
+            Some(CategoryFilter::Standard(current)) if !standard.contains(&current) => {
+                set_category_filter.set(None);
+            }
+            Some(CategoryFilter::Extra(current)) if !extras.contains(&current) => {
+                set_category_filter.set(None);
+            }
+            _ => {}
         }
     });
 
@@ -294,47 +321,134 @@ pub fn App() -> impl IntoView {
 
                 <div class="categories">
                     <h2>{move || t(locale.get(), "nav.categories")}</h2>
-                    {move || {
-                        show_list()
-                            .then(|| {
-                                let all = view! {
+                    <Show when=show_list>
+                        <button
+                            class="chip"
+                            class:active=move || category_filter.get().is_none()
+                            on:click=move |_| set_category_filter.set(None)
+                        >
+                            {move || t(locale.get(), "category.all")}
+                        </button>
+                        <For
+                            each=move || category_options.get()
+                            key=|category| category.clone()
+                            let:category
+                        >
+                            {
+                                let for_active = category.clone();
+                                let for_click = category.clone();
+                                let for_label = category.clone();
+                                view! {
                                     <button
                                         class="chip"
-                                        class:active=move || category_filter.get().is_none()
-                                        on:click=move |_| set_category_filter.set(None)
-                                    >
-                                        {move || t(locale.get(), "category.all")}
-                                    </button>
-                                };
-                                let items = category_options
-                                    .get()
-                                    .into_iter()
-                                    .map(|category| {
-                                        let for_click = category.clone();
-                                        let for_label = category.clone();
-                                        view! {
-                                            <button
-                                                class="chip"
-                                                class:active=move || {
-                                                    category_filter
-                                                        .get()
-                                                        .as_deref()
-                                                        .is_some_and(|it| it == category.as_ref())
-                                                }
-                                                on:click=move |_| {
-                                                    set_category_filter.set(Some(for_click.clone().into()))
-                                                }
-                                            >
-                                                {move || {
-                                                    t(locale.get(), &format!("category.{for_label}"))
-                                                }}
-                                            </button>
+                                        class:active=move || {
+                                            matches!(
+                                                category_filter.get(),
+                                                Some(CategoryFilter::Standard(ref it))
+                                                if it.as_ref() == for_active.as_ref()
+                                            )
                                         }
+                                        on:click=move |_| {
+                                            set_category_filter
+                                                .set(Some(CategoryFilter::Standard(for_click.clone())))
+                                        }
+                                    >
+                                        {move || {
+                                            t(locale.get(), &format!("category.{for_label}"))
+                                        }}
+                                    </button>
+                                }
+                            }
+                        </For>
+                        <Show when=move || !extra_category_options.with(Vec::is_empty)>
+                            <button
+                                class="chip chip-toggle"
+                                class:active=move || {
+                                    matches!(category_filter.get(), Some(CategoryFilter::Extra(_)))
+                                }
+                                aria-expanded=move || {
+                                    if extra_categories_open.get() { "true" } else { "false" }
+                                }
+                                on:click=move |_| {
+                                    extra_categories_open.update(|open| *open = !*open);
+                                }
+                            >
+                                <span>{move || t(locale.get(), "category.more")}</span>
+                                <span class="chip-toggle-meta">
+                                    <span>{move || extra_category_options.with(Vec::len)}</span>
+                                    <span>
+                                        {move || {
+                                            if extra_categories_open.get() { "▾" } else { "▸" }
+                                        }}
+                                    </span>
+                                </span>
+                            </button>
+                            {move || {
+                                (!extra_categories_open.get())
+                                    .then(|| match category_filter.get() {
+                                        Some(CategoryFilter::Extra(active)) => {
+                                            Some(
+                                                view! {
+                                                    <button
+                                                        class="chip active"
+                                                        on:click=move |_| extra_categories_open.set(true)
+                                                    >
+                                                        {active.to_string()}
+                                                    </button>
+                                                },
+                                            )
+                                        }
+                                        _ => None,
                                     })
-                                    .collect_view();
-                                view! { <>{all}{items}</> }
-                            })
-                    }}
+                                    .flatten()
+                            }}
+                            <Show when=move || extra_categories_open.get()>
+                                <div class="extra-categories">
+                                    <input
+                                        type="search"
+                                        class="extra-categories-search"
+                                        placeholder=move || {
+                                            t(locale.get(), "category.filterPlaceholder")
+                                        }
+                                        prop:value=move || extra_category_query.get()
+                                        on:input=move |event| {
+                                            extra_category_query.set(event_target_value(&event))
+                                        }
+                                    />
+                                    <div class="extra-categories-list">
+                                        <For
+                                            each=move || filtered_extra_categories.get()
+                                            key=|category| category.clone()
+                                            let:category
+                                        >
+                                            {
+                                                let for_active = category.clone();
+                                                let for_click = category.clone();
+                                                view! {
+                                                    <button
+                                                        class="chip"
+                                                        class:active=move || {
+                                                            matches!(
+                                                                category_filter.get(),
+                                                                Some(CategoryFilter::Extra(ref it))
+                                                                if it.as_ref() == for_active.as_ref()
+                                                            )
+                                                        }
+                                                        on:click=move |_| {
+                                                            set_category_filter
+                                                                .set(Some(CategoryFilter::Extra(for_click.clone())))
+                                                        }
+                                                    >
+                                                        {category.to_string()}
+                                                    </button>
+                                                }
+                                            }
+                                        </For>
+                                    </div>
+                                </div>
+                            </Show>
+                        </Show>
+                    </Show>
                 </div>
 
                 <button class="install-button" on:click=move |_| install_open.set(true)>

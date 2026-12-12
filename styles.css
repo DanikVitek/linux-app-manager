@@ -211,6 +211,45 @@ select:focus {
   font-weight: 600;
 }
 
+.chip-toggle {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.4rem;
+}
+
+.chip-toggle-meta {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.3rem;
+  font-size: 0.72rem;
+  opacity: 0.85;
+}
+
+.extra-categories {
+  display: flex;
+  flex-direction: column;
+  gap: 0.35rem;
+  padding: 0.4rem;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: var(--bg);
+}
+
+.extra-categories-search {
+  width: 100%;
+  padding: 0.28rem 0.5rem;
+  font-size: 0.76rem;
+}
+
+.extra-categories-list {
+  display: flex;
+  flex-direction: column;
+  gap: 0.25rem;
+  max-height: 220px;
+  overflow-y: auto;
+}
+
 .install-button {
   margin-top: auto;
   padding: 0.6rem 0.8rem;
