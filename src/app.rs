@@ -15,6 +15,7 @@ use leptos::either::{
 use leptos::prelude::*;
 use leptos::task::spawn_local;
 
+use crate::components::edit_dialog::EditAppDialog;
 use crate::components::install_dialog::InstallDialog;
 use crate::components::settings_panel::SettingsPanel;
 use crate::components::system_packages::SystemPackages;
@@ -46,6 +47,7 @@ pub fn App() -> impl IntoView {
     let (category_filter, set_category_filter) = signal(Option::<String>::None);
     let (locations, set_locations) = signal(Vec::<(String, String)>::new());
     let install_open = RwSignal::new(false);
+    let edit_target = RwSignal::new(Option::<AppInfo>::None);
     let error = RwSignal::new(Option::<String>::None);
 
     let reload_apps = move || {
@@ -88,13 +90,11 @@ pub fn App() -> impl IntoView {
             .into_iter()
             .filter(|app| {
                 (!managed_only || app.managed)
-                    && category
-                        .as_ref()
-                        .is_none_or(|wanted| {
-                            app.categories
-                                .iter()
-                                .any(|found| found.as_ref() == wanted.as_str())
-                        })
+                    && category.as_ref().is_none_or(|wanted| {
+                        app.categories
+                            .iter()
+                            .any(|found| found.as_ref() == wanted.as_str())
+                    })
                     && (query.is_empty()
                         || app.name.to_lowercase().contains(&query)
                         || app.id.to_lowercase().contains(&query)
@@ -310,6 +310,7 @@ pub fn App() -> impl IntoView {
                                     set_selected=set_selected
                                     set_apps=apps.write_only()
                                     set_error=error.write_only()
+                                    edit_target=edit_target
                                 />
                             }
                         })
@@ -334,6 +335,15 @@ pub fn App() -> impl IntoView {
                 locale=locale.read_only()
                 apps=apps.read_only()
                 set_apps=apps.write_only()
+                set_error=error.write_only()
+            />
+
+            <EditAppDialog
+                target=edit_target
+                locale=locale.read_only()
+                apps=apps.read_only()
+                set_apps=apps.write_only()
+                set_selected=set_selected
                 set_error=error.write_only()
             />
         </div>
@@ -376,7 +386,10 @@ fn AppRow(
                             <span class="badge">{move || t(locale.get(), "details.managed")}</span>
                         }
                     })}
-                {version.map(|version| view! { <span class="badge muted">{version.to_string()}</span> })}
+                {version
+                    .map(|version| {
+                        view! { <span class="badge muted">{version.to_string()}</span> }
+                    })}
             </span>
         </button>
     }
@@ -389,25 +402,22 @@ fn DetailsPanel(
     set_selected: WriteSignal<Option<AppInfo>>,
     set_apps: WriteSignal<Vec<AppInfo>>,
     set_error: WriteSignal<Option<String>>,
+    edit_target: RwSignal<Option<AppInfo>>,
 ) -> impl IntoView {
+    let app_for_edit = app.clone();
     let id = app.id.clone();
     let name = app.name.clone();
     let comment = app.comment.clone();
     let icon = app.icon.clone();
     let source = app.source;
-    let version = app
-        .version
-        .clone()
-        .unwrap_or_else(|| "–".into());
-    let executable = app
-        .executable
-        .clone()
-        .unwrap_or_else(|| "–".into());
-    let desktop_file = app
-        .desktop_file
-        .clone()
-        .unwrap_or_else(|| "–".into());
-    let categories = app.categories.join(", ");
+    let version = app.version.clone().unwrap_or_else(|| "–".into());
+    let executable = app.executable.clone().unwrap_or_else(|| "–".into());
+    let desktop_file = app.desktop_file.clone().unwrap_or_else(|| "–".into());
+    let categories = if app.desktop_categories.is_empty() {
+        app.categories.join(", ")
+    } else {
+        app.desktop_categories.join(", ")
+    };
     let mime_types = app.mime_types.clone();
     let managed = app.managed;
     let uninstall_id = id.clone();
@@ -416,8 +426,8 @@ fn DetailsPanel(
         <aside class="details">
             <header class="details-header">
                 <div class="details-title">
-                    {icon
-                        .map(|source| view! { <img src=source.to_string() alt="" /> })} <h2>{name.to_string()}</h2>
+                    {icon.map(|source| view! { <img src=source.to_string() alt="" /> })}
+                    <h2>{name.to_string()}</h2>
                 </div>
                 <button class="icon-button" on:click=move |_| set_selected.set(None)>
                     "×"
@@ -472,31 +482,36 @@ fn DetailsPanel(
                 }}
             </div>
 
-            {managed
-                .then(|| {
-                    view! {
-                        <button
-                            class="danger"
-                            on:click=move |_| {
-                                let id = uninstall_id.clone();
-                                spawn_local(async move {
-                                    match api::uninstall_app(&id).await {
-                                        Ok(()) => {
-                                            set_selected.set(None);
-                                            match api::list_apps().await {
-                                                Ok(list) => set_apps.set(list),
-                                                Err(message) => set_error.set(Some(message)),
+            <div class="details-actions">
+                <button on:click=move |_| {
+                    edit_target.set(Some(app_for_edit.clone()))
+                }>{move || t(locale.get(), "details.edit")}</button>
+                {managed
+                    .then(|| {
+                        view! {
+                            <button
+                                class="danger"
+                                on:click=move |_| {
+                                    let id = uninstall_id.clone();
+                                    spawn_local(async move {
+                                        match api::uninstall_app(&id).await {
+                                            Ok(()) => {
+                                                set_selected.set(None);
+                                                match api::list_apps().await {
+                                                    Ok(list) => set_apps.set(list),
+                                                    Err(message) => set_error.set(Some(message)),
+                                                }
                                             }
+                                            Err(message) => set_error.set(Some(message)),
                                         }
-                                        Err(message) => set_error.set(Some(message)),
-                                    }
-                                });
-                            }
-                        >
-                            {move || t(locale.get(), "details.uninstall")}
-                        </button>
-                    }
-                })}
+                                    });
+                                }
+                            >
+                                {move || t(locale.get(), "details.uninstall")}
+                            </button>
+                        }
+                    })}
+            </div>
         </aside>
     }
 }

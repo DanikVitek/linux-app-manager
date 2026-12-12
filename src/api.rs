@@ -7,6 +7,7 @@ use api_types::{
     PickedIcon,
     Settings,
     SystemPackage,
+    UpdateAppRequest,
 };
 use serde::Serialize;
 use serde::de::DeserializeOwned;
@@ -25,6 +26,11 @@ struct Empty {}
 #[derive(Serialize)]
 struct RequestArgs<'a> {
     request: &'a InstallRequest,
+}
+
+#[derive(Serialize)]
+struct UpdateAppArgs<'a> {
+    request: &'a UpdateAppRequest,
 }
 
 #[derive(Serialize)]
@@ -81,6 +87,11 @@ pub async fn inspect_install(request: &InstallRequest) -> Result<InstallPreview,
 /// Install a bundle.
 pub async fn install_app(request: &InstallRequest) -> Result<AppInfo, String> {
     call("install_app", to_args(&RequestArgs { request })?).await
+}
+
+/// Update properties (and optionally rename the `.desktop` file) of an installed application.
+pub async fn update_app(request: &UpdateAppRequest) -> Result<AppInfo, String> {
+    call("update_app", to_args(&UpdateAppArgs { request })?).await
 }
 
 /// Uninstall a managed application.

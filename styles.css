@@ -393,6 +393,13 @@ select:focus {
   word-break: break-word;
 }
 
+.details-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.5rem;
+  margin-top: 0.8rem;
+}
+
 .icon-button {
   padding: 0.1rem 0.45rem;
   border: 0;
@@ -711,6 +718,22 @@ select:focus {
 .form-grid input[type="text"],
 .form-grid select {
   width: 100%;
+}
+
+.input-suffix {
+  display: flex;
+  align-items: center;
+  gap: 0.45rem;
+}
+
+.input-suffix input {
+  flex: 1;
+  min-width: 0;
+}
+
+.field-note {
+  margin: 0.25rem 0 0;
+  font-size: 0.76rem;
 }
 
 .form-grid .field-row {
