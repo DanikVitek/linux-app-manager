@@ -73,6 +73,7 @@ pub fn list(app: &AppHandle) -> Result<Vec<AppInfo>, Error> {
             comment: entry.comment,
             icon,
             categories: categories::main_categories(&entry.categories),
+            desktop_categories: entry.categories,
             source,
             version,
             executable: entry
@@ -101,6 +102,7 @@ pub fn list(app: &AppHandle) -> Result<Vec<AppInfo>, Error> {
             comment: None,
             icon,
             categories: Vec::new(),
+            desktop_categories: Vec::new(),
             source: match manifest.source {
                 registry::ManifestSource::AppImage => AppSource::ManagedAppImage,
                 registry::ManifestSource::Archive => AppSource::ManagedArchive,
@@ -108,9 +110,7 @@ pub fn list(app: &AppHandle) -> Result<Vec<AppInfo>, Error> {
             version: manifest.version.clone(),
             executable: Some(manifest.executable.display().to_string().into()),
             mime_types: manifest.mime_types.clone(),
-            desktop_file: Some(
-                manifest.desktop_file.display().to_string().into(),
-            ),
+            desktop_file: Some(manifest.desktop_file.display().to_string().into()),
             managed: true,
         });
     }

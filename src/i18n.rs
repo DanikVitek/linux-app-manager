@@ -63,6 +63,26 @@ pub fn t(locale: Locale, key: &str) -> &'static str {
         })
 }
 
+/// Localized label for a desktop category, falling back to the raw id.
+pub fn category_label(locale: Locale, category: &str) -> &str {
+    let key = match category {
+        "AudioVideo" => "category.AudioVideo",
+        "Development" => "category.Development",
+        "Education" => "category.Education",
+        "Game" => "category.Game",
+        "Graphics" => "category.Graphics",
+        "Network" => "category.Network",
+        "Office" => "category.Office",
+        "Science" => "category.Science",
+        "Settings" => "category.Settings",
+        "System" => "category.System",
+        "Utility" => "category.Utility",
+        "Other" => "category.Other",
+        _ => return category,
+    };
+    t(locale, key)
+}
+
 const EN_US: &[(&str, &str)] = &[
     ("app.title", "Linux App Manager"),
     (
@@ -132,7 +152,10 @@ const EN_US: &[(&str, &str)] = &[
         "Theme icon name or custom basename",
     ),
     ("install.categories", "Categories"),
-    ("install.categoriesPlaceholder", "e.g. Development, Utility"),
+    ("install.addCategory", "+ Add category"),
+    ("install.customCategoryPlaceholder", "New custom category…"),
+    ("install.addCustomCategory", "Add"),
+    ("install.removeCategory", "Remove category"),
     ("install.mimeTypes", "MIME types"),
     (
         "install.mimeTypesPlaceholder",
@@ -275,10 +298,13 @@ const UK_UA: &[(&str, &str)] = &[
         "Ім'я іконки з теми або власна назва",
     ),
     ("install.categories", "Категорії"),
+    ("install.addCategory", "+ Додати категорію"),
     (
-        "install.categoriesPlaceholder",
-        "напр. Development, Utility",
+        "install.customCategoryPlaceholder",
+        "Нова власна категорія…",
     ),
+    ("install.addCustomCategory", "Додати"),
+    ("install.removeCategory", "Прибрати категорію"),
     ("install.mimeTypes", "Типи MIME"),
     (
         "install.mimeTypesPlaceholder",

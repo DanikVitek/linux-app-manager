@@ -11,6 +11,75 @@ use serde::{
     Serialize,
 };
 
+/// Freedesktop registered main application categories.
+pub const STANDARD_CATEGORIES: &[&str] = &[
+    "AudioVideo",
+    "Development",
+    "Education",
+    "Game",
+    "Graphics",
+    "Network",
+    "Office",
+    "Science",
+    "Settings",
+    "System",
+    "Utility",
+];
+
+/// Maximum length of a sanitized desktop category identifier.
+pub const MAX_CATEGORY_LEN: usize = 64;
+
+/// Sanitize a user-entered desktop category identifier.
+///
+/// Keeps ASCII alphanumeric characters, `-`, and `_`; maps whitespace runs to
+/// `-`; strips desktop entry delimiters (`;`, `=`, brackets, control chars,
+/// non-ASCII); trims leading/trailing `-`/`_`; caps length; and canonicalizes
+/// case for [`STANDARD_CATEGORIES`]. Returns `None` if nothing valid remains.
+pub fn sanitize_category(raw: &str) -> Option<Box<str>> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+
+    let mut out = String::with_capacity(trimmed.len().min(MAX_CATEGORY_LEN));
+    let mut pending_dash = false;
+
+    for ch in trimmed.chars() {
+        if ch.is_ascii_alphanumeric() || ch == '_' {
+            if out.is_empty() && ch == '_' {
+                continue;
+            }
+            if pending_dash && !out.is_empty() {
+                if out.len() + 2 > MAX_CATEGORY_LEN {
+                    break;
+                }
+                out.push('-');
+            } else if out.len() >= MAX_CATEGORY_LEN {
+                break;
+            }
+            pending_dash = false;
+            out.push(ch);
+        } else if (ch == '-' || ch.is_whitespace()) && !out.is_empty() {
+            pending_dash = true;
+        }
+    }
+
+    while out.ends_with(['-', '_']) {
+        out.pop();
+    }
+    if out.is_empty() {
+        return None;
+    }
+
+    for &standard in STANDARD_CATEGORIES {
+        if standard.eq_ignore_ascii_case(&out) {
+            return Some(Box::from(standard));
+        }
+    }
+
+    Some(out.into_boxed_str())
+}
+
 /// Where an application entry came from.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -41,6 +110,9 @@ pub struct AppInfo {
     /// Freedesktop main category ids, e.g. `Development`.
     #[serde(default)]
     pub categories: Vec<Box<str>>,
+    /// Raw desktop entry categories as declared in the `.desktop` file.
+    #[serde(default)]
+    pub desktop_categories: Vec<Box<str>>,
     pub source: AppSource,
     pub version: Option<Box<str>>,
     pub executable: Option<Box<str>>,
@@ -103,9 +175,9 @@ pub struct InstallOptions {
     pub icon_name: Option<Box<str>>,
     /// Path to an icon image file to install alongside the application.
     pub icon_path: Option<Box<str>>,
-    /// Override the detected desktop categories.
+    /// Override the detected desktop categories (`None` keeps detected).
     #[serde(default)]
-    pub categories: Vec<Box<str>>,
+    pub categories: Option<Vec<Box<str>>>,
     /// Override the detected MIME types.
     #[serde(default)]
     pub mime_types: Vec<Box<str>>,
@@ -202,4 +274,55 @@ impl Default for Settings {
 pub struct CommandError {
     pub code: Box<str>,
     pub message: Box<str>,
+}
+
+#[cfg(test)]
+mod tests {
+    use proptest::prelude::*;
+
+    use super::*;
+
+    proptest! {
+        #[test]
+        fn sanitize_category_invariants_and_idempotence(raw in ".*") {
+            if let Some(clean) = sanitize_category(&raw) {
+                prop_assert!(!clean.is_empty());
+                prop_assert!(clean.len() <= MAX_CATEGORY_LEN);
+                prop_assert!(
+                    clean
+                        .bytes()
+                        .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+                );
+                prop_assert!(!clean.starts_with(['-', '_']));
+                prop_assert!(!clean.ends_with(['-', '_']));
+                prop_assert!(!clean.contains("--"));
+                let twice = sanitize_category(&clean);
+                prop_assert_eq!(twice.as_deref(), Some(clean.as_ref()));
+            }
+        }
+
+        #[test]
+        fn sanitize_category_canonicalizes_standard(
+            idx in 0..STANDARD_CATEGORIES.len(),
+            flip_mask in any::<u32>(),
+            prefix in "[ ;,=\\[\\]]{0,4}",
+            suffix in "[ ;,=\\[\\]]{0,4}",
+        ) {
+            let canonical = STANDARD_CATEGORIES[idx];
+            let mangled: String = canonical
+                .chars()
+                .enumerate()
+                .map(|(i, ch)| {
+                    if (flip_mask >> (i % 32)) & 1 == 1 {
+                        ch.to_ascii_lowercase()
+                    } else {
+                        ch.to_ascii_uppercase()
+                    }
+                })
+                .collect();
+            let input = format!("{prefix}{mangled}{suffix}");
+            let result = sanitize_category(&input);
+            prop_assert_eq!(result.as_deref(), Some(canonical));
+        }
+    }
 }

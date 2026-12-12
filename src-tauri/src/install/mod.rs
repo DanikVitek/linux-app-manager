@@ -192,10 +192,21 @@ pub fn install(
             .clone()
             .or(analysis.generic_name.clone());
         let comment = options.comment.clone().or(analysis.comment.clone());
-        let categories = if options.categories.is_empty() {
-            analysis.categories.clone()
-        } else {
-            options.categories.clone()
+        let categories = match &options.categories {
+            Some(custom) => {
+                let mut sanitized: Vec<Box<str>> = Vec::with_capacity(custom.len());
+                for raw in custom {
+                    if let Some(clean) = api_types::sanitize_category(raw)
+                        && !sanitized
+                            .iter()
+                            .any(|existing| existing.eq_ignore_ascii_case(&clean))
+                    {
+                        sanitized.push(clean);
+                    }
+                }
+                sanitized
+            }
+            None => analysis.categories.clone(),
         };
         let mime_types = if options.mime_types.is_empty() {
             analysis.mime_types.clone()
@@ -290,6 +301,7 @@ pub fn install(
             comment,
             icon,
             categories: categories::main_categories(&categories),
+            desktop_categories: categories,
             source: match resolved.kind {
                 BundleKind::AppImage => AppSource::ManagedAppImage,
                 _ => AppSource::ManagedArchive,
@@ -1329,7 +1341,7 @@ mod tests {
                     generic_name: Some("Code Editor".into()),
                     comment: Some("Custom comment".into()),
                     icon_name: Some("utilities-terminal".into()),
-                    categories: vec!["Game".into()],
+                    categories: Some(vec!["Game".into()]),
                     mime_types: vec!["x-scheme-handler/custom".into()],
                     terminal: Some(true),
                     ..Default::default()
@@ -1447,5 +1459,145 @@ mod tests {
         builder.append_dir_all("PlainApp", &bundle).unwrap();
         builder.finish().unwrap();
         archive_path
+    }
+
+    mod props {
+        use proptest::prelude::*;
+
+        use super::*;
+
+        fn app_name_strategy() -> impl Strategy<Value = String> {
+            "[A-Za-z][A-Za-z0-9 ]{1,20}".prop_map(|s| s.trim().to_owned())
+        }
+
+        fn optional_text_strategy() -> impl Strategy<Value = Option<String>> {
+            prop::option::of("[A-Za-z][A-Za-z0-9 .-]{1,24}".prop_map(|s| s.trim().to_owned()))
+        }
+
+        fn category_strategy() -> impl Strategy<Value = String> {
+            prop_oneof![
+                (0..api_types::STANDARD_CATEGORIES.len())
+                    .prop_map(|i| api_types::STANDARD_CATEGORIES[i].to_owned()),
+                "[A-Za-z][A-Za-z0-9_-]{1,12}",
+            ]
+        }
+
+        proptest! {
+            #![proptest_config(ProptestConfig {
+                cases: 32,
+                ..ProptestConfig::default()
+            })]
+
+            #[test]
+            fn analyze_extracts_desktop_metadata_and_warnings(
+                name in app_name_strategy(),
+                generic_name in optional_text_strategy(),
+                comment in optional_text_strategy(),
+                categories in prop::collection::vec(category_strategy(), 0..4),
+                terminal in any::<bool>(),
+                startup_wm_class in optional_text_strategy(),
+                exec_stem in "[a-z][a-z0-9_-]{1,12}",
+                has_desktop in any::<bool>(),
+                has_icon in any::<bool>(),
+            ) {
+                use std::os::unix::fs::PermissionsExt as _;
+
+                let temp = tempfile::tempdir().unwrap();
+                let root = temp.path().join("work/App");
+                std::fs::create_dir_all(root.join("bin")).unwrap();
+
+                let executable = root.join("bin").join(&exec_stem);
+                std::fs::write(&executable, b"\x7fELF\x02\x01\x01\x00fake-binary-payload").unwrap();
+                std::fs::set_permissions(&executable, std::fs::Permissions::from_mode(0o755))
+                    .unwrap();
+
+                if has_desktop {
+                    let mut desktop = DesktopFile::default();
+                    desktop.set("Desktop Entry", "Type", "Application");
+                    desktop.set("Desktop Entry", "Name", &name);
+                    desktop.set("Desktop Entry", "Exec", &format!("{exec_stem} %U"));
+                    desktop.set(
+                        "Desktop Entry",
+                        "Terminal",
+                        if terminal { "true" } else { "false" },
+                    );
+                    if let Some(ref g) = generic_name {
+                        desktop.set("Desktop Entry", "GenericName", g);
+                    }
+                    if let Some(ref c) = comment {
+                        desktop.set("Desktop Entry", "Comment", c);
+                    }
+                    if !categories.is_empty() {
+                        desktop.set(
+                            "Desktop Entry",
+                            "Categories",
+                            &format!("{};", categories.join(";")),
+                        );
+                    }
+                    if let Some(ref wm) = startup_wm_class {
+                        desktop.set("Desktop Entry", "StartupWMClass", wm);
+                    }
+                    if has_icon {
+                        desktop.set("Desktop Entry", "Icon", &exec_stem);
+                    }
+                    std::fs::write(root.join(format!("{exec_stem}.desktop")), desktop.render())
+                        .unwrap();
+                }
+
+                if has_icon {
+                    std::fs::write(
+                        root.join(format!("{exec_stem}.svg")),
+                        "<svg xmlns=\"http://www.w3.org/2000/svg\"/>",
+                    )
+                    .unwrap();
+                }
+
+                let resolved = ResolvedSource {
+                    kind: BundleKind::TarGz,
+                    path: temp.path().join(format!("{exec_stem}-1.0.0.tar.gz")),
+                    size: 1024,
+                    sha256: "0".repeat(64).into_boxed_str(),
+                    url: None,
+                };
+                let staging = Staging {
+                    directory: temp.path().to_path_buf(),
+                    root: root.clone(),
+                };
+
+                let analysis = analyze(&resolved, &staging, &InstallOptions::default(), None)
+                    .unwrap();
+
+                let expected_exec = format!("bin/{exec_stem}");
+                prop_assert_eq!(analysis.executable.as_deref(), Some(expected_exec.as_str()));
+                prop_assert!(analysis.candidates.iter().any(|c| c.as_ref() == expected_exec));
+                prop_assert_eq!(analysis.icon_path.is_some(), has_icon);
+                prop_assert_eq!(analysis.desktop.is_some(), has_desktop);
+
+                if has_desktop {
+                    prop_assert_eq!(analysis.name.as_ref(), name.as_str());
+                    prop_assert_eq!(analysis.generic_name.as_deref(), generic_name.as_deref());
+                    prop_assert_eq!(analysis.comment.as_deref(), comment.as_deref());
+                    prop_assert_eq!(analysis.terminal, terminal);
+                    prop_assert_eq!(
+                        analysis.startup_wm_class.as_deref(),
+                        startup_wm_class.as_deref()
+                    );
+                    let expected_cats: Vec<Box<str>> =
+                        categories.iter().map(|s| Box::from(s.as_str())).collect();
+                    prop_assert_eq!(analysis.categories, expected_cats);
+                } else {
+                    prop_assert!(
+                        analysis
+                            .warnings
+                            .iter()
+                            .any(|w| w.contains("no .desktop file"))
+                    );
+                }
+
+                if !has_icon {
+                    prop_assert!(analysis.warnings.iter().any(|w| w.contains("no icon")));
+                }
+            }
+        }
     }
 }

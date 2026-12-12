@@ -722,6 +722,130 @@ select:focus {
   min-width: 0;
 }
 
+.tag-picker {
+  position: relative;
+}
+
+.tag-list {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.35rem;
+}
+
+.tag {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.25rem;
+  padding: 0.2rem 0.35rem 0.2rem 0.55rem;
+  border-radius: 999px;
+  background: var(--accent-soft);
+  color: var(--accent);
+  font-size: 0.8rem;
+  font-weight: 500;
+}
+
+.tag-remove {
+  display: inline-grid;
+  place-items: center;
+  width: 18px;
+  height: 18px;
+  padding: 0;
+  border: 0;
+  border-radius: 50%;
+  background: transparent;
+  color: inherit;
+  font-size: 0.95rem;
+  line-height: 1;
+}
+
+.tag-remove:hover:not(:disabled) {
+  background: rgb(0 0 0 / 0.12);
+}
+
+.tag-dropdown {
+  position: relative;
+}
+
+.tag-add-btn {
+  padding: 0.22rem 0.6rem;
+  border-radius: 999px;
+  border-style: dashed;
+  background: transparent;
+  color: var(--muted);
+  font-size: 0.8rem;
+}
+
+.tag-add-btn:hover:not(:disabled) {
+  border-color: var(--accent);
+  color: var(--accent);
+}
+
+.tag-menu {
+  position: absolute;
+  top: calc(100% + 4px);
+  left: 0;
+  z-index: 20;
+  display: flex;
+  flex-direction: column;
+  width: min(290px, 75vw);
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: var(--panel);
+  box-shadow: var(--shadow);
+  overflow: hidden;
+}
+
+.tag-options {
+  display: flex;
+  flex-direction: column;
+  max-height: 210px;
+  overflow-y: auto;
+  padding: 0.25rem;
+}
+
+.tag-option {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.5rem;
+  width: 100%;
+  padding: 0.38rem 0.55rem;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  font-size: 0.84rem;
+  text-align: left;
+}
+
+.tag-option:hover:not(:disabled) {
+  background: var(--hover);
+}
+
+.tag-option-id {
+  font-size: 0.72rem;
+}
+
+.tag-custom-row {
+  display: flex;
+  gap: 0.35rem;
+  padding: 0.4rem;
+  border-top: 1px solid var(--border);
+  background: var(--bg);
+}
+
+.tag-custom-row input {
+  flex: 1;
+  min-width: 0;
+  padding: 0.32rem 0.5rem;
+  font-size: 0.82rem;
+}
+
+.tag-custom-row button {
+  padding: 0.32rem 0.6rem;
+  font-size: 0.82rem;
+}
+
 .warnings {
   padding: 0.5rem 0.7rem;
   border-radius: 8px;
