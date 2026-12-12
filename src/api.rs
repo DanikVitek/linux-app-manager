@@ -2,6 +2,7 @@
 
 use api_types::{
     AppInfo,
+    CommandError,
     InstallPreview,
     InstallRequest,
     PickedIcon,
@@ -65,11 +66,19 @@ fn to_args<T: Serialize>(value: &T) -> Result<JsValue, String> {
 }
 
 fn js_error(value: JsValue) -> String {
+    if let Ok(error) = serde_wasm_bindgen::from_value::<CommandError>(value.clone()) {
+        return error.message.into();
+    }
     if let Some(message) = value.as_string() {
         return message;
     }
     if let Ok(error) = value.clone().dyn_into::<js_sys::Error>() {
         return String::from(error.message());
+    }
+    if let Ok(message) = js_sys::Reflect::get(&value, &JsValue::from_str("message"))
+        && let Some(text) = message.as_string()
+    {
+        return text;
     }
     format!("{value:?}")
 }
