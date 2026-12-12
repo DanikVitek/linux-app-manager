@@ -250,7 +250,7 @@ fn unescape(value: &str) -> String {
 }
 
 /// Escape a desktop entry value.
-fn escape_value(value: &str) -> String {
+pub(crate) fn escape_value(value: &str) -> String {
     let mut out = String::with_capacity(value.len());
     let len = value.len();
     for (idx, ch) in value.char_indices() {

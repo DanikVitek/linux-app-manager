@@ -7,6 +7,7 @@ use api_types::{
     InstallRequest,
     PickedIcon,
     Settings,
+    SystemIntegrationStatus,
     SystemPackage,
     UpdateAppRequest,
 };
@@ -54,6 +55,11 @@ struct SettingsArgs<'a> {
 struct PackagesArgs<'a> {
     query: Option<&'a str>,
     limit: Option<usize>,
+}
+
+#[derive(Serialize)]
+struct EnabledArgs {
+    enabled: bool,
 }
 
 async fn call<T: DeserializeOwned>(command: &str, args: JsValue) -> Result<T, String> {
@@ -153,4 +159,29 @@ pub async fn pick_icon_file() -> Result<Option<PickedIcon>, String> {
 /// Well-known integration paths.
 pub async fn get_locations() -> Result<Vec<(String, String)>, String> {
     call("get_locations", to_args(&Empty {})?).await
+}
+
+/// Bundle path passed on CLI for standalone installation, if any.
+pub async fn get_launch_install_target() -> Result<Option<Box<str>>, String> {
+    call("get_launch_install_target", to_args(&Empty {})?).await
+}
+
+/// Close the current window (standalone installer).
+pub async fn close_current_window() -> Result<(), String> {
+    call("close_current_window", to_args(&Empty {})?).await
+}
+
+/// Resize and transition from standalone installer to the full library window.
+pub async fn open_main_window() -> Result<(), String> {
+    call("open_main_window", to_args(&Empty {})?).await
+}
+
+/// Current desktop integration status.
+pub async fn get_system_integration_status() -> Result<SystemIntegrationStatus, String> {
+    call("get_system_integration_status", to_args(&Empty {})?).await
+}
+
+/// Enable or disable the per-user KDE Dolphin context menu.
+pub async fn set_kde_context_menu(enabled: bool) -> Result<SystemIntegrationStatus, String> {
+    call("set_kde_context_menu", to_args(&EnabledArgs { enabled })?).await
 }

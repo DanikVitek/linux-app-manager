@@ -103,20 +103,24 @@ impl InstallForm {
     }
 }
 
-/// Modal dialog that inspects and installs a bundle.
+/// Modal dialog (or dedicated standalone window view) that inspects and installs a bundle.
 #[component]
 pub fn InstallDialog(
     open: RwSignal<bool>,
     locale: ReadSignal<Locale>,
     apps: RwSignal<Vec<AppInfo>>,
     reload_apps: Callback<()>,
+    #[prop(optional)] initial_source: Option<Box<str>>,
+    #[prop(optional)] standalone: bool,
+    #[prop(optional)] on_open_library: Option<Callback<()>>,
 ) -> impl IntoView {
     let (mode, set_mode) = signal(InstallMode::File);
-    let (file_path, set_file_path) = signal(Option::<String>::None);
+    let (file_path, set_file_path) = signal(initial_source.as_deref().map(str::to_owned));
     let (url, set_url) = signal(String::new());
     let (checksum, set_checksum) = signal(String::new());
     let (preview, set_preview) = signal(Option::<InstallPreview>::None);
     let (source, set_source) = signal(Option::<InstallSource>::None);
+    let (installed_app, set_installed_app) = signal(Option::<AppInfo>::None);
     let form = RwSignal::new(InstallForm::default());
     let categories = RwSignal::new(IndexSet::<Box<str>>::new());
     let mime_types = RwSignal::new(IndexSet::<Box<str>>::new());
@@ -127,6 +131,7 @@ pub fn InstallDialog(
     let clear_inspection = move || {
         set_preview.set(None);
         set_source.set(None);
+        set_installed_app.set(None);
         form.set(InstallForm::default());
         categories.set(IndexSet::new());
         mime_types.set(IndexSet::new());
@@ -154,28 +159,9 @@ pub fn InstallDialog(
         }
     };
 
-    let pick_file = move |_| {
-        spawn_local(async move {
-            match api::pick_bundle_file().await {
-                Ok(Some(path)) => {
-                    set_file_path.set(Some(path));
-                    clear_inspection();
-                }
-                Ok(None) => {}
-                Err(error) => set_local_error.set(Some(error)),
-            }
-        });
-    };
-
-    let inspect = move |_| {
-        let next_source = match build_source() {
-            Ok(source) => source,
-            Err(error) => {
-                set_local_error.set(Some(error));
-                return;
-            }
-        };
+    let run_inspect = move |next_source: InstallSource| {
         set_busy.set(true);
+        set_installed_app.set(None);
         spawn_local(async move {
             let request = InstallRequest {
                 source: next_source.clone(),
@@ -197,6 +183,34 @@ pub fn InstallDialog(
             }
             set_busy.set(false);
         });
+    };
+
+    if let Some(initial) = initial_source {
+        run_inspect(InstallSource::File(initial));
+    }
+
+    let pick_file = move |_| {
+        spawn_local(async move {
+            match api::pick_bundle_file().await {
+                Ok(Some(path)) => {
+                    set_file_path.set(Some(path));
+                    clear_inspection();
+                }
+                Ok(None) => {}
+                Err(error) => set_local_error.set(Some(error)),
+            }
+        });
+    };
+
+    let inspect = move |_| {
+        let next_source = match build_source() {
+            Ok(source) => source,
+            Err(error) => {
+                set_local_error.set(Some(error));
+                return;
+            }
+        };
+        run_inspect(next_source);
     };
 
     let install = move |_| {
@@ -221,20 +235,42 @@ pub fn InstallDialog(
                 Ok(installed) => {
                     apps.update(|list| {
                         if let Some(existing) = list.iter_mut().find(|a| a.id == installed.id) {
-                            *existing = installed;
+                            *existing = installed.clone();
                         } else {
-                            list.push(installed);
+                            list.push(installed.clone());
                         }
                         list.sort_by_key(|a| a.name.to_lowercase());
                     });
                     reload_apps.run(());
-                    clear_inspection();
-                    open.set(false);
+                    if standalone {
+                        set_installed_app.set(Some(installed));
+                        set_local_error.set(None);
+                    } else {
+                        clear_inspection();
+                        open.set(false);
+                    }
                 }
                 Err(error) => set_local_error.set(Some(error)),
             }
             set_busy.set(false);
         });
+    };
+
+    let close_window = move || {
+        spawn_local(async move {
+            if let Err(error) = api::close_current_window().await {
+                set_local_error.set(Some(error));
+            }
+        });
+    };
+
+    let dismiss = move |_| {
+        cat_menu_open.set(false);
+        if standalone {
+            close_window();
+        } else {
+            open.set(false);
+        }
     };
 
     let switch_mode = move |next: InstallMode| {
@@ -260,160 +296,271 @@ pub fn InstallDialog(
         collect_known_categories(&apps.get(), &extra)
     });
 
-    view! {
-        <Show when=move || open.get()>
-            <div
-                class="modal-backdrop"
-                on:click=move |_| {
-                    cat_menu_open.set(false);
-                    open.set(false);
-                }
-            >
-                <div
-                    class="modal"
-                    on:click=move |event| {
-                        event.stop_propagation();
-                        cat_menu_open.set(false);
+    let render_panel = move || {
+        view! {
+            <header class="modal-header">
+                <h2>{move || t(locale.get(), "install.title")}</h2>
+                {(!standalone)
+                    .then(|| {
+                        view! {
+                            <button class="icon-button" on:click=dismiss>
+                                "×"
+                            </button>
+                        }
+                    })}
+            </header>
+
+            {move || {
+                if let Some(installed) = installed_app.get() {
+                    view! {
+                        <div class="modal-body">
+                            <InstallComplete app=installed locale=locale />
+                        </div>
+                        <footer class="modal-actions">
+                            {on_open_library
+                                .map(|callback| {
+                                    view! {
+                                        <button on:click=move |_| {
+                                            callback.run(())
+                                        }>{move || t(locale.get(), "install.openLibrary")}</button>
+                                    }
+                                })} <button class="primary" on:click=move |_| close_window()>
+                                {move || t(locale.get(), "common.close")}
+                            </button>
+                        </footer>
                     }
-                >
-                    <header class="modal-header">
-                        <h2>{move || t(locale.get(), "install.title")}</h2>
-                        <button class="icon-button" on:click=move |_| open.set(false)>
-                            "×"
-                        </button>
-                    </header>
-
-                    <div class="tabs">
-                        <button
-                            class="tab"
-                            class:active=move || mode.get() == InstallMode::File
-                            on:click=move |_| switch_mode(InstallMode::File)
-                        >
-                            {move || t(locale.get(), "install.file")}
-                        </button>
-                        <button
-                            class="tab"
-                            class:active=move || mode.get() == InstallMode::Url
-                            on:click=move |_| switch_mode(InstallMode::Url)
-                        >
-                            {move || t(locale.get(), "install.url")}
-                        </button>
-                    </div>
-
-                    <div class="modal-body">
-                        {move || {
-                            if mode.get() == InstallMode::File {
+                        .into_any()
+                } else {
+                    view! {
+                        {(!standalone)
+                            .then(|| {
                                 view! {
-                                    <div class="source-row">
-                                        <button on:click=pick_file disabled=move || busy.get()>
-                                            {move || t(locale.get(), "install.chooseFile")}
+                                    <div class="tabs">
+                                        <button
+                                            class="tab"
+                                            class:active=move || mode.get() == InstallMode::File
+                                            on:click=move |_| switch_mode(InstallMode::File)
+                                        >
+                                            {move || t(locale.get(), "install.file")}
                                         </button>
-                                        <span class="path">
-                                            {move || {
-                                                file_path
-                                                    .get()
-                                                    .unwrap_or_else(|| {
-                                                        t(locale.get(), "install.noFile").to_owned()
-                                                    })
-                                            }}
-                                        </span>
-                                        <button on:click=inspect disabled=move || busy.get()>
-                                            {move || t(locale.get(), "install.inspect")}
+                                        <button
+                                            class="tab"
+                                            class:active=move || mode.get() == InstallMode::Url
+                                            on:click=move |_| switch_mode(InstallMode::Url)
+                                        >
+                                            {move || t(locale.get(), "install.url")}
                                         </button>
                                     </div>
                                 }
-                                    .into_any()
-                            } else {
-                                view! {
-                                    <div class="stack">
-                                        <input
-                                            type="text"
-                                            placeholder=move || {
-                                                t(locale.get(), "install.urlPlaceholder")
-                                            }
-                                            prop:value=move || url.get()
-                                            on:input=move |event| {
-                                                set_url.set(event_target_value(&event));
-                                                if preview.get_untracked().is_some() {
-                                                    clear_inspection();
-                                                }
-                                            }
-                                        />
+                            })}
+
+                        <div class="modal-body">
+                            {move || {
+                                if mode.get() == InstallMode::File {
+                                    view! {
                                         <div class="source-row">
+                                            <button on:click=pick_file disabled=move || busy.get()>
+                                                {move || t(locale.get(), "install.chooseFile")}
+                                            </button>
+                                            <span class="path">
+                                                {move || {
+                                                    file_path
+                                                        .get()
+                                                        .unwrap_or_else(|| {
+                                                            t(locale.get(), "install.noFile").to_owned()
+                                                        })
+                                                }}
+                                            </span>
+                                            <button on:click=inspect disabled=move || busy.get()>
+                                                {move || t(locale.get(), "install.inspect")}
+                                            </button>
+                                        </div>
+                                    }
+                                        .into_any()
+                                } else {
+                                    view! {
+                                        <div class="stack">
                                             <input
                                                 type="text"
-                                                spellcheck="false"
                                                 placeholder=move || {
-                                                    t(locale.get(), "install.hashPlaceholder")
+                                                    t(locale.get(), "install.urlPlaceholder")
                                                 }
-                                                prop:value=move || checksum.get()
+                                                prop:value=move || url.get()
                                                 on:input=move |event| {
-                                                    set_checksum.set(event_target_value(&event));
+                                                    set_url.set(event_target_value(&event));
                                                     if preview.get_untracked().is_some() {
                                                         clear_inspection();
                                                     }
                                                 }
                                             />
-                                            <button on:click=inspect disabled=move || busy.get()>
-                                                {move || t(locale.get(), "install.inspect")}
-                                            </button>
+                                            <div class="source-row">
+                                                <input
+                                                    type="text"
+                                                    spellcheck="false"
+                                                    placeholder=move || {
+                                                        t(locale.get(), "install.hashPlaceholder")
+                                                    }
+                                                    prop:value=move || checksum.get()
+                                                    on:input=move |event| {
+                                                        set_checksum.set(event_target_value(&event));
+                                                        if preview.get_untracked().is_some() {
+                                                            clear_inspection();
+                                                        }
+                                                    }
+                                                />
+                                                <button on:click=inspect disabled=move || busy.get()>
+                                                    {move || t(locale.get(), "install.inspect")}
+                                                </button>
+                                            </div>
                                         </div>
-                                    </div>
+                                    }
+                                        .into_any()
                                 }
-                                    .into_any()
-                            }
-                        }}
-                        {move || {
-                            local_error
-                                .get()
-                                .map(|message| view! { <p class="inline-error">{message}</p> })
-                        }}
-                        {move || {
-                            busy.get()
-                                .then(|| {
-                                    view! {
-                                        <p class="muted">
-                                            {move || t(locale.get(), "install.busy")}
-                                        </p>
-                                    }
-                                })
-                        }}
-                        {move || {
-                            preview
-                                .get()
-                                .map(|preview| {
-                                    view! {
-                                        <PreviewForm
-                                            preview=preview
-                                            locale=locale
-                                            form=form
-                                            categories=categories
-                                            mime_types=mime_types
-                                            cat_menu_open=cat_menu_open
-                                            known_categories=known_categories
-                                            managed_apps=managed_apps.get()
-                                            set_local_error=set_local_error
-                                        />
-                                    }
-                                })
-                        }}
-                    </div>
+                            }}
+                            {move || {
+                                local_error
+                                    .get()
+                                    .map(|message| view! { <p class="inline-error">{message}</p> })
+                            }}
+                            {move || {
+                                busy.get()
+                                    .then(|| {
+                                        view! {
+                                            <p class="muted">
+                                                {move || t(locale.get(), "install.busy")}
+                                            </p>
+                                        }
+                                    })
+                            }}
+                            {move || {
+                                preview
+                                    .get()
+                                    .map(|preview| {
+                                        view! {
+                                            <PreviewForm
+                                                preview=preview
+                                                locale=locale
+                                                form=form
+                                                categories=categories
+                                                mime_types=mime_types
+                                                cat_menu_open=cat_menu_open
+                                                known_categories=known_categories
+                                                managed_apps=managed_apps.get()
+                                                set_local_error=set_local_error
+                                            />
+                                        }
+                                    })
+                            }}
+                        </div>
 
-                    <footer class="modal-actions">
-                        <button on:click=move |_| {
-                            open.set(false)
-                        }>{move || t(locale.get(), "install.cancel")}</button>
-                        <button
-                            class="primary"
-                            on:click=install
-                            disabled=move || busy.get() || preview.get().is_none()
-                        >
-                            {move || t(locale.get(), "install.install")}
-                        </button>
-                    </footer>
+                        <footer class="modal-actions">
+                            <button on:click=dismiss>
+                                {move || t(locale.get(), "install.cancel")}
+                            </button>
+                            <button
+                                class="primary"
+                                on:click=install
+                                disabled=move || busy.get() || preview.get().is_none()
+                            >
+                                {move || t(locale.get(), "install.install")}
+                            </button>
+                        </footer>
+                    }
+                        .into_any()
+                }
+            }}
+        }
+    };
+
+    if standalone {
+        view! {
+            <div
+                class="standalone-installer"
+                on:click=move |_| {
+                    cat_menu_open.set(false);
+                }
+            >
+                {render_panel()}
+            </div>
+        }
+        .into_any()
+    } else {
+        view! {
+            <Show when=move || open.get()>
+                <div class="modal-backdrop" on:click=dismiss>
+                    <div
+                        class="modal"
+                        on:click=move |event| {
+                            event.stop_propagation();
+                            cat_menu_open.set(false);
+                        }
+                    >
+                        {render_panel()}
+                    </div>
+                </div>
+            </Show>
+        }
+        .into_any()
+    }
+}
+
+/// Completion summary shown in standalone installer mode after installation succeeds.
+#[component]
+fn InstallComplete(app: AppInfo, locale: ReadSignal<Locale>) -> impl IntoView {
+    let initials = format::initials(&app.name);
+    let icon = app.icon;
+    let name = app.name;
+    let version = app.version;
+    let id = app.id;
+    let desktop_file = app.desktop_file;
+
+    view! {
+        <section class="install-complete">
+            <div class="preview-head">
+                <span class="preview-icon-box">
+                    {match icon {
+                        Some(src) => {
+                            view! { <img class="preview-icon" src=src.to_string() alt="" /> }
+                                .into_any()
+                        }
+                        None => {
+                            view! { <span class="icon-placeholder">{initials}</span> }.into_any()
+                        }
+                    }}
+                </span>
+                <div class="preview-summary">
+                    <div class="preview-title-row">
+                        <span class="badge ok-badge">
+                            {move || t(locale.get(), "install.completeTitle")}
+                        </span>
+                    </div>
+                    <div class="preview-title-row">
+                        <strong>{name.to_string()}</strong>
+                        {version
+                            .map(|ver| {
+                                view! { <span class="badge muted">{ver.to_string()}</span> }
+                            })}
+                    </div>
+                    <p class="muted">
+                        <strong>{name.to_string()}</strong>
+                        " "
+                        {move || t(locale.get(), "install.completeSummary")}
+                    </p>
                 </div>
             </div>
-        </Show>
+
+            <dl class="meta preview-meta">
+                <dt>{move || t(locale.get(), "install.appId")}</dt>
+                <dd class="mono">{id.to_string()}</dd>
+                {desktop_file
+                    .map(|path| {
+                        view! {
+                            <dt>{move || t(locale.get(), "details.desktopFile")}</dt>
+                            <dd class="mono">{path.to_string()}</dd>
+                        }
+                    })}
+            </dl>
+        </section>
     }
 }
 

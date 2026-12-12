@@ -1,6 +1,9 @@
 //! Settings view.
 
-use api_types::Settings;
+use api_types::{
+    Settings,
+    SystemIntegrationStatus,
+};
 use leptos::prelude::*;
 use leptos::task::spawn_local;
 
@@ -23,6 +26,8 @@ pub fn SettingsPanel(
     let (group, set_group) = signal(true);
     let (hidden, set_hidden) = signal(false);
     let (saved, set_saved) = signal(false);
+    let integration = RwSignal::new(Option::<SystemIntegrationStatus>::None);
+    let (integration_busy, set_integration_busy) = signal(false);
 
     Effect::new(move |_| {
         let current = settings.get();
@@ -30,6 +35,29 @@ pub fn SettingsPanel(
         set_group.set(current.group_by_category);
         set_hidden.set(current.show_hidden);
     });
+
+    Effect::new(move |_| {
+        spawn_local(async move {
+            match api::get_system_integration_status().await {
+                Ok(status) => integration.set(Some(status)),
+                Err(error) => set_error.set(Some(error)),
+            }
+        });
+    });
+
+    let toggle_kde_menu = move |enabled: bool| {
+        if integration_busy.get_untracked() {
+            return;
+        }
+        set_integration_busy.set(true);
+        spawn_local(async move {
+            match api::set_kde_context_menu(enabled).await {
+                Ok(updated) => integration.set(Some(updated)),
+                Err(error) => set_error.set(Some(error)),
+            }
+            set_integration_busy.set(false);
+        });
+    };
 
     let save = move |_| {
         let mut next = settings.get_untracked();
@@ -120,6 +148,75 @@ pub fn SettingsPanel(
                         .then(|| {
                             view! {
                                 <span class="ok">{move || t(locale.get(), "settings.saved")}</span>
+                            }
+                        })
+                }}
+            </div>
+
+            <h3>{move || t(locale.get(), "settings.integration")}</h3>
+            <div class="integration-card">
+                <div class="integration-head">
+                    <strong>{move || t(locale.get(), "settings.kdeContextMenu")}</strong>
+                    {move || {
+                        integration
+                            .get()
+                            .map(|status| {
+                                let (badge_class, key) = match (
+                                    status.kde_user_installed,
+                                    status.kde_system_installed,
+                                ) {
+                                    (true, true) => ("badge ok-badge", "settings.kdeStatusBoth"),
+                                    (true, false) => ("badge ok-badge", "settings.kdeStatusUser"),
+                                    (false, true) => ("badge", "settings.kdeStatusSystem"),
+                                    (false, false) => ("badge muted", "settings.kdeStatusOff"),
+                                };
+                                view! {
+                                    <span class=badge_class>{move || t(locale.get(), key)}</span>
+                                }
+                            })
+                    }}
+                </div>
+                <p class="muted integration-desc">
+                    {move || t(locale.get(), "settings.kdeContextMenuDesc")}
+                </p>
+                {move || {
+                    integration
+                        .get()
+                        .filter(|s| s.kde_system_installed && !s.kde_user_installed)
+                        .map(|_| {
+                            view! {
+                                <p class="field-note muted">
+                                    {move || t(locale.get(), "settings.kdeSystemNote")}
+                                </p>
+                            }
+                        })
+                }}
+                <label class="check">
+                    <input
+                        type="checkbox"
+                        disabled=move || integration_busy.get() || integration.get().is_none()
+                        prop:checked=move || {
+                            integration.get().is_some_and(|status| status.kde_user_installed)
+                        }
+                        on:change=move |event| {
+                            toggle_kde_menu(event_target_checked(&event));
+                        }
+                    />
+                    <span>{move || t(locale.get(), "settings.kdeContextMenuToggle")}</span>
+                </label>
+                {move || {
+                    integration
+                        .get()
+                        .map(|status| {
+                            let menu_path = status.kde_user_path.to_string();
+                            let exec_path = status.resolved_exec.to_string();
+                            view! {
+                                <dl class="meta integration-meta">
+                                    <dt>{move || t(locale.get(), "settings.kdeMenuPath")}</dt>
+                                    <dd class="mono">{menu_path}</dd>
+                                    <dt>{move || t(locale.get(), "settings.kdeExecPath")}</dt>
+                                    <dd class="mono">{exec_path}</dd>
+                                </dl>
                             }
                         })
                 }}

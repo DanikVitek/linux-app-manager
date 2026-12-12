@@ -53,7 +53,8 @@
         ],
         "desktopTemplate": "linux/linux-app-manager.desktop",
         "files": {
-          "/usr/share/icons/hicolor/scalable/apps/linux-app-manager.svg": "icons/icon.svg"
+          "/usr/share/icons/hicolor/scalable/apps/linux-app-manager.svg": "icons/icon.svg",
+          "/usr/share/kio/servicemenus/linux-app-manager-install.desktop": "linux/linux-app-manager-install.desktop"
         }
       },
       "rpm": {
@@ -65,13 +66,15 @@
         ],
         "desktopTemplate": "linux/linux-app-manager.desktop",
         "files": {
-          "/usr/share/icons/hicolor/scalable/apps/linux-app-manager.svg": "icons/icon.svg"
+          "/usr/share/icons/hicolor/scalable/apps/linux-app-manager.svg": "icons/icon.svg",
+          "/usr/share/kio/servicemenus/linux-app-manager-install.desktop": "linux/linux-app-manager-install.desktop"
         }
       },
       "appimage": {
         "bundleMediaFramework": false,
         "files": {
-          "/usr/share/icons/hicolor/scalable/apps/linux-app-manager.svg": "icons/icon.svg"
+          "/usr/share/icons/hicolor/scalable/apps/linux-app-manager.svg": "icons/icon.svg",
+          "/usr/share/kio/servicemenus/linux-app-manager-install.desktop": "linux/linux-app-manager-install.desktop"
         }
       }
     }

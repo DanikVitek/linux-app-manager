@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Service
+MimeType=application/vnd.appimage;application/x-iso9660-appimage;application/x-compressed-tar;application/x-xz-compressed-tar;application/x-zstd-compressed-tar;application/x-tar;application/zip;
+Actions=installWithLam;
+X-KDE-Priority=TopLevel
+
+[Desktop Action installWithLam]
+Name=Install with Linux App Manager
+Name[uk]=Встановити за допомогою Linux App Manager
+Icon=linux-app-manager
+Exec=linux-app-manager --install %f

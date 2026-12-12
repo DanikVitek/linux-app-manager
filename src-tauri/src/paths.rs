@@ -44,9 +44,19 @@ pub fn data_dirs() -> Vec<PathBuf> {
     dirs
 }
 
+/// System XDG data directories (`$XDG_DATA_DIRS`), excluding the user data home.
+pub fn system_data_dirs() -> Vec<PathBuf> {
+    base().get_data_dirs()
+}
+
 /// `~/.local/share/applications` (or the XDG equivalent).
 pub fn applications_dir() -> PathBuf {
     data_home().join("applications")
+}
+
+/// `~/.local/share/kio/servicemenus` (or the XDG equivalent) for KDE Dolphin service menus.
+pub fn kio_service_menus_dir() -> PathBuf {
+    data_home().join("kio/servicemenus")
 }
 
 /// `~/.local/bin` (or the sibling of the XDG data home).

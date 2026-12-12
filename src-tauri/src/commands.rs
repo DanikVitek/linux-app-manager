@@ -9,13 +9,16 @@ use api_types::{
     InstallRequest,
     PickedIcon,
     Settings,
+    SystemIntegrationStatus,
     SystemPackage,
     UpdateAppRequest,
 };
 use tauri::{
     AppHandle,
+    LogicalSize,
     Manager as _,
     State,
+    WebviewWindow,
 };
 use tauri_plugin_dialog::DialogExt as _;
 
@@ -23,6 +26,7 @@ use crate::error::Error as AppError;
 use crate::state::AppState;
 use crate::{
     apps,
+    desktop,
     install,
     settings,
 };
@@ -179,4 +183,53 @@ pub async fn pick_icon_file(app: AppHandle) -> Result<Option<PickedIcon>, Comman
 #[tauri::command]
 pub fn get_locations() -> Vec<(Box<str>, Box<str>)> {
     apps::locations()
+}
+
+/// Bundle path passed via CLI for standalone installation, if any.
+#[tauri::command]
+pub fn get_launch_install_target(state: State<'_, AppState>) -> Option<Box<str>> {
+    state.launch_install_target()
+}
+
+/// Close the calling window (used by the standalone installer view).
+#[tauri::command]
+pub fn close_current_window(window: WebviewWindow) -> Result<(), CommandError> {
+    window.close().map_err(|error| CommandError {
+        code: "window".into(),
+        message: error.to_string().into(),
+    })
+}
+
+/// Transition from standalone installer mode into the full main application window.
+#[tauri::command]
+pub fn open_main_window(
+    window: WebviewWindow,
+    state: State<'_, AppState>,
+) -> Result<(), CommandError> {
+    state.clear_launch_install_target();
+    let map_err = |error: tauri::Error| CommandError {
+        code: "window".into(),
+        message: error.to_string().into(),
+    };
+    window
+        .set_min_size(Some(LogicalSize::new(720.0, 480.0)))
+        .map_err(map_err)?;
+    window
+        .set_size(LogicalSize::new(1100.0, 720.0))
+        .map_err(map_err)?;
+    window.center().map_err(map_err)?;
+    window.set_title("Linux App Manager").map_err(map_err)?;
+    Ok(())
+}
+
+/// Current desktop integration status (e.g. KDE Dolphin context menu).
+#[tauri::command]
+pub async fn get_system_integration_status() -> Result<SystemIntegrationStatus, CommandError> {
+    run_blocking(|| Ok(desktop::integration::status())).await
+}
+
+/// Install or remove the per-user KDE Dolphin context menu entry.
+#[tauri::command]
+pub async fn set_kde_context_menu(enabled: bool) -> Result<SystemIntegrationStatus, CommandError> {
+    run_blocking(move || desktop::integration::set_kde_context_menu(enabled)).await
 }

@@ -13,15 +13,27 @@ use crate::settings;
 pub struct AppState {
     settings: RwLock<Settings>,
     icon_cache: Mutex<HashMap<String, Option<Box<str>>>>,
+    launch_install_target: Mutex<Option<Box<str>>>,
 }
 
 impl AppState {
-    /// Load state from disk.
-    pub fn load() -> Self {
+    /// Load state from disk, recording an optional CLI install target.
+    pub fn load(launch_install_target: Option<Box<str>>) -> Self {
         Self {
             settings: RwLock::new(settings::load()),
             icon_cache: Mutex::new(HashMap::new()),
+            launch_install_target: Mutex::new(launch_install_target),
         }
+    }
+
+    /// Pending bundle path supplied on the command line for standalone installation.
+    pub fn launch_install_target(&self) -> Option<Box<str>> {
+        self.launch_install_target.lock().clone()
+    }
+
+    /// Clear any pending standalone launch install target.
+    pub fn clear_launch_install_target(&self) {
+        *self.launch_install_target.lock() = None;
     }
 
     /// Current settings snapshot.

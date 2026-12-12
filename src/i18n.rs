@@ -213,6 +213,13 @@ const EN_US: &[(&str, &str)] = &[
     ("install.warnings", "Warnings"),
     ("install.busy", "Working…"),
     ("install.done", "Installed"),
+    ("install.completeTitle", "Installation complete"),
+    (
+        "install.completeSummary",
+        "is ready to use and has been added to your applications.",
+    ),
+    ("install.appId", "Application ID"),
+    ("install.openLibrary", "Open Library"),
     (
         "install.sourceRequired",
         "Choose a file or enter a URL first",
@@ -228,6 +235,26 @@ const EN_US: &[(&str, &str)] = &[
     ("settings.showHidden", "Show hidden desktop entries"),
     ("settings.save", "Save"),
     ("settings.saved", "Saved"),
+    ("settings.integration", "System integration"),
+    ("settings.kdeContextMenu", "KDE Dolphin context menu"),
+    (
+        "settings.kdeContextMenuDesc",
+        "Adds \"Install with Linux App Manager\" to the right-click menu for .AppImage and archive files.",
+    ),
+    (
+        "settings.kdeContextMenuToggle",
+        "Install context menu for current user",
+    ),
+    ("settings.kdeStatusUser", "Active (user)"),
+    ("settings.kdeStatusSystem", "Active (system)"),
+    ("settings.kdeStatusBoth", "Active (user + system)"),
+    ("settings.kdeStatusOff", "Not installed"),
+    (
+        "settings.kdeSystemNote",
+        "A system-wide KDE service menu is already installed. Enabling the per-user entry overrides it with the current executable.",
+    ),
+    ("settings.kdeMenuPath", "Service menu file"),
+    ("settings.kdeExecPath", "Command"),
     ("settings.locations", "Integration paths"),
     ("location.applications", "Desktop entries"),
     ("location.binaries", "Executables"),
@@ -389,6 +416,13 @@ const UK_UA: &[(&str, &str)] = &[
     ("install.warnings", "Попередження"),
     ("install.busy", "Виконується…"),
     ("install.done", "Встановлено"),
+    ("install.completeTitle", "Встановлення завершено"),
+    (
+        "install.completeSummary",
+        "готовий до роботи та доданий до ваших застосунків.",
+    ),
+    ("install.appId", "ID застосунку"),
+    ("install.openLibrary", "Відкрити бібліотеку"),
     (
         "install.sourceRequired",
         "Спочатку виберіть файл або введіть URL",
@@ -410,6 +444,26 @@ const UK_UA: &[(&str, &str)] = &[
     ),
     ("settings.save", "Зберегти"),
     ("settings.saved", "Збережено"),
+    ("settings.integration", "Системна інтеграція"),
+    ("settings.kdeContextMenu", "Контекстне меню KDE Dolphin"),
+    (
+        "settings.kdeContextMenuDesc",
+        "Додає пункт «Встановити за допомогою Linux App Manager» до контекстного меню для файлів .AppImage та архівів.",
+    ),
+    (
+        "settings.kdeContextMenuToggle",
+        "Встановити контекстне меню для поточного користувача",
+    ),
+    ("settings.kdeStatusUser", "Активно (користувач)"),
+    ("settings.kdeStatusSystem", "Активно (система)"),
+    ("settings.kdeStatusBoth", "Активно (користувач + система)"),
+    ("settings.kdeStatusOff", "Не встановлено"),
+    (
+        "settings.kdeSystemNote",
+        "Системне контекстне меню KDE вже встановлено. Увімкнення локального запису перевизначить його поточним виконуваним файлом.",
+    ),
+    ("settings.kdeMenuPath", "Файл контекстного меню"),
+    ("settings.kdeExecPath", "Команда"),
     ("settings.locations", "Шляхи інтеграції"),
     ("location.applications", "Записи .desktop"),
     ("location.binaries", "Виконувані файли"),
@@ -428,3 +482,15 @@ const UK_UA: &[(&str, &str)] = &[
     ("common.error", "Щось пішло не так"),
     ("common.unknown", "Невідомо"),
 ];
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn catalogs_have_identical_keys() {
+        let en_keys: Vec<&str> = EN_US.iter().map(|(k, _)| *k).collect();
+        let uk_keys: Vec<&str> = UK_UA.iter().map(|(k, _)| *k).collect();
+        assert_eq!(en_keys, uk_keys);
+    }
+}

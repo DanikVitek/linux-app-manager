@@ -49,44 +49,25 @@ enum CategoryFilter {
 }
 
 #[component]
-pub fn App() -> impl IntoView {
-    let apps = RwSignal::new(Vec::<AppInfo>::new());
-    let settings = RwSignal::new(Settings::default());
-    let locale = RwSignal::new(Locale::EnUs);
+fn MainApp(
+    apps: RwSignal<Vec<AppInfo>>,
+    settings: RwSignal<Settings>,
+    locale: RwSignal<Locale>,
+    locations: ReadSignal<Vec<(String, String)>>,
+    reload_apps: Callback<()>,
+    reload_locations: Callback<()>,
+    error: RwSignal<Option<String>>,
+) -> impl IntoView {
     let (query, set_query) = signal(String::new());
     let (section, set_section) = signal(Section::Installed);
     let selected_id = RwSignal::new(Option::<Box<str>>::None);
     let (category_filter, set_category_filter) = signal(Option::<CategoryFilter>::None);
     let extra_categories_open = RwSignal::new(false);
     let extra_category_query = RwSignal::new(String::new());
-    let (locations, set_locations) = signal(Vec::<(String, String)>::new());
     let install_open = RwSignal::new(false);
     let edit_target = RwSignal::new(Option::<AppInfo>::None);
     let busy_app = RwSignal::new(Option::<Box<str>>::None);
     let setting_mime = RwSignal::new(Option::<(Box<str>, Box<str>)>::None);
-    let error = RwSignal::new(Option::<String>::None);
-
-    let reload_apps = Callback::new(move |()| {
-        spawn_local(async move {
-            match api::list_apps().await {
-                Ok(list) => {
-                    if apps.with_untracked(|current| current != &list) {
-                        apps.set(list);
-                    }
-                }
-                Err(message) => error.set(Some(message)),
-            }
-        });
-    });
-
-    let reload_locations = Callback::new(move |()| {
-        spawn_local(async move {
-            match api::get_locations().await {
-                Ok(found) => set_locations.set(found),
-                Err(message) => error.set(Some(message)),
-            }
-        });
-    });
 
     let on_settings_saved = Callback::new(move |()| {
         reload_apps.run(());
@@ -165,26 +146,6 @@ pub fn App() -> impl IntoView {
                 Err(message) => error.set(Some(message)),
             }
             setting_mime.set(None);
-        });
-    });
-
-    Effect::new(move |_| {
-        spawn_local(async move {
-            let system_locale = api::get_system_locale().await.ok();
-            match api::get_settings().await {
-                Ok(stored) => {
-                    let tag = stored
-                        .locale
-                        .clone()
-                        .or(system_locale.map(|s| s.into()))
-                        .unwrap_or_default();
-                    locale.set(Locale::from_tag(&tag));
-                    settings.set(stored);
-                }
-                Err(message) => error.set(Some(message)),
-            }
-            reload_apps.run(());
-            reload_locations.run(());
         });
     });
 
@@ -612,6 +573,115 @@ pub fn App() -> impl IntoView {
                 reload_apps=reload_apps
             />
         </div>
+    }
+}
+
+#[component]
+pub fn App() -> impl IntoView {
+    let apps = RwSignal::new(Vec::<AppInfo>::new());
+    let settings = RwSignal::new(Settings::default());
+    let locale = RwSignal::new(Locale::EnUs);
+    let (locations, set_locations) = signal(Vec::<(String, String)>::new());
+    let error = RwSignal::new(Option::<String>::None);
+    let boot_ready = RwSignal::new(false);
+    let standalone_install_target = RwSignal::new(Option::<Box<str>>::None);
+    let standalone_open = RwSignal::new(true);
+
+    let reload_apps = Callback::new(move |()| {
+        spawn_local(async move {
+            match api::list_apps().await {
+                Ok(list) => {
+                    if apps.with_untracked(|current| current != &list) {
+                        apps.set(list);
+                    }
+                }
+                Err(message) => error.set(Some(message)),
+            }
+        });
+    });
+
+    let reload_locations = Callback::new(move |()| {
+        spawn_local(async move {
+            match api::get_locations().await {
+                Ok(found) => set_locations.set(found),
+                Err(message) => error.set(Some(message)),
+            }
+        });
+    });
+
+    let on_open_library = Callback::new(move |()| {
+        spawn_local(async move {
+            if let Err(message) = api::open_main_window().await {
+                error.set(Some(message));
+            }
+            standalone_install_target.set(None);
+            reload_apps.run(());
+            reload_locations.run(());
+        });
+    });
+
+    Effect::new(move |_| {
+        spawn_local(async move {
+            let launch_target = api::get_launch_install_target().await.ok().flatten();
+            let system_locale = api::get_system_locale().await.ok();
+            match api::get_settings().await {
+                Ok(stored) => {
+                    let tag = stored
+                        .locale
+                        .clone()
+                        .or(system_locale.map(|s| s.into()))
+                        .unwrap_or_default();
+                    locale.set(Locale::from_tag(&tag));
+                    settings.set(stored);
+                }
+                Err(message) => error.set(Some(message)),
+            }
+            if let Some(target) = launch_target {
+                standalone_install_target.set(Some(target));
+                boot_ready.set(true);
+                reload_apps.run(());
+            } else {
+                boot_ready.set(true);
+                reload_apps.run(());
+                reload_locations.run(());
+            }
+        });
+    });
+
+    view! {
+        {move || {
+            if !boot_ready.get() {
+                view! { <div class="boot-screen"></div> }.into_any()
+            } else if let Some(target) = standalone_install_target.get() {
+                view! {
+                    <div class="standalone-shell">
+                        <InstallDialog
+                            open=standalone_open
+                            locale=locale.read_only()
+                            apps=apps
+                            reload_apps=reload_apps
+                            initial_source=target
+                            standalone=true
+                            on_open_library=on_open_library
+                        />
+                    </div>
+                }
+                    .into_any()
+            } else {
+                view! {
+                    <MainApp
+                        apps=apps
+                        settings=settings
+                        locale=locale
+                        locations=locations
+                        reload_apps=reload_apps
+                        reload_locations=reload_locations
+                        error=error
+                    />
+                }
+                    .into_any()
+            }
+        }}
     }
 }
 

@@ -3,6 +3,7 @@
 pub mod categories;
 pub mod entry;
 pub mod icons;
+pub mod integration;
 pub mod mimeapps;
 
 use hashbrown::HashSet;

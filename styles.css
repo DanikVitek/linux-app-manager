@@ -989,3 +989,87 @@ select:focus {
     display: none;
   }
 }
+
+.boot-screen {
+  min-height: 100vh;
+  background: var(--bg);
+}
+
+.standalone-shell {
+  height: 100vh;
+  overflow: hidden;
+  background: var(--panel);
+}
+
+.standalone-installer {
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+  background: var(--panel);
+}
+
+.standalone-installer > .modal-header {
+  flex: 0 0 auto;
+  margin-bottom: 0;
+  padding: 0.95rem 1.25rem;
+  border-bottom: 1px solid var(--border);
+}
+
+.standalone-installer > .modal-body {
+  flex: 1 1 auto;
+  min-height: 0;
+  margin-bottom: 0;
+  padding: 1rem 1.25rem;
+  overflow-y: auto;
+}
+
+.standalone-installer > .modal-actions {
+  flex: 0 0 auto;
+  margin-top: 0;
+  padding: 0.85rem 1.25rem;
+  border-top: 1px solid var(--border);
+  background: var(--panel);
+}
+
+.install-complete {
+  display: flex;
+  flex-direction: column;
+  gap: 0.85rem;
+  padding: 1rem;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: var(--card);
+}
+
+.badge.ok-badge {
+  background: color-mix(in srgb, var(--ok) 15%, transparent);
+  color: var(--ok);
+}
+
+.integration-card {
+  display: flex;
+  flex-direction: column;
+  gap: 0.65rem;
+  padding: 0.95rem 1rem;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: var(--card);
+}
+
+.integration-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.6rem;
+}
+
+.integration-desc {
+  margin: 0;
+  font-size: 0.86rem;
+}
+
+.integration-meta {
+  margin: 0.2rem 0 0;
+  padding-top: 0.6rem;
+  border-top: 1px solid var(--border);
+}

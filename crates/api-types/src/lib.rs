@@ -473,6 +473,22 @@ impl Default for Settings {
     }
 }
 
+/// Status of desktop environment integrations managed by Linux App Manager.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SystemIntegrationStatus {
+    /// Whether the KDE Dolphin context menu is installed for the current user
+    /// under `$XDG_DATA_HOME/kio/servicemenus/`.
+    pub kde_user_installed: bool,
+    /// Whether a system-wide KDE Dolphin context menu is installed under
+    /// `/usr/share/kio/servicemenus/` (or another system XDG data directory).
+    pub kde_system_installed: bool,
+    /// Path where the per-user KDE service menu file is (or would be) installed.
+    pub kde_user_path: Box<str>,
+    /// Resolved executable path used by the per-user service menu.
+    pub resolved_exec: Box<str>,
+}
+
 /// Error returned across the IPC boundary.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
