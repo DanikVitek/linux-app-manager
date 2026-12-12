@@ -2,7 +2,7 @@
   "$schema": "https://schema.tauri.app/config/2",
   "productName": "Linux App Manager",
   "version": "0.1.0",
-  "identifier": "me.danik.linux-app-manager",
+  "identifier": "me.danikvitek.linux-app-manager",
   "build": {
     "beforeDevCommand": "RUSTFLAGS=\"--cfg erase_components\" trunk serve",
     "devUrl": "http://localhost:1420",
@@ -26,16 +26,54 @@
   },
   "bundle": {
     "active": true,
-    "targets": "all",
+    "targets": [
+      "deb",
+      "rpm",
+      "appimage"
+    ],
     "category": "Utility",
+    "license": "GPL-3.0-or-later",
+    "licenseFile": "../COPYING",
     "shortDescription": "Universal application manager for Linux",
     "longDescription": "Install and manage AppImages, archive bundles and system packages with proper desktop integration.",
     "icon": [
       "icons/32x32.png",
+      "icons/64x64.png",
       "icons/128x128.png",
       "icons/128x128@2x.png",
-      "icons/icon.icns",
-      "icons/icon.ico"
-    ]
+      "icons/icon.png"
+    ],
+    "linux": {
+      "deb": {
+        "section": "utils",
+        "priority": "optional",
+        "recommends": [
+          "desktop-file-utils",
+          "xdg-utils"
+        ],
+        "desktopTemplate": "linux/linux-app-manager.desktop",
+        "files": {
+          "/usr/share/icons/hicolor/scalable/apps/linux-app-manager.svg": "icons/icon.svg"
+        }
+      },
+      "rpm": {
+        "epoch": 0,
+        "release": "1",
+        "recommends": [
+          "desktop-file-utils",
+          "xdg-utils"
+        ],
+        "desktopTemplate": "linux/linux-app-manager.desktop",
+        "files": {
+          "/usr/share/icons/hicolor/scalable/apps/linux-app-manager.svg": "icons/icon.svg"
+        }
+      },
+      "appimage": {
+        "bundleMediaFramework": false,
+        "files": {
+          "/usr/share/icons/hicolor/scalable/apps/linux-app-manager.svg": "icons/icon.svg"
+        }
+      }
+    }
   }
 }

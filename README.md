@@ -56,11 +56,13 @@ Run the application:
 cargo tauri dev
 ```
 
-Build a release binary:
+Build release bundles (`.deb`, `.rpm`, and `.AppImage`):
 
 ```bash
 cargo tauri build
 ```
+
+You can also target a specific Linux package format with `-b deb`, `-b rpm`, or `-b appimage`. Bundles are written under `target/release/bundle/`.
 
 Run the backend tests:
 
