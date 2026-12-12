@@ -7,6 +7,7 @@ use api_types::{
     CommandError,
     InstallPreview,
     InstallRequest,
+    PickedIcon,
     Settings,
     SystemPackage,
 };
@@ -132,15 +133,20 @@ pub async fn pick_bundle_file(app: AppHandle) -> Result<Option<String>, CommandE
 
 /// Open a native file picker for an application icon image.
 #[tauri::command]
-pub async fn pick_icon_file(app: AppHandle) -> Result<Option<String>, CommandError> {
+pub async fn pick_icon_file(app: AppHandle) -> Result<Option<PickedIcon>, CommandError> {
     let path = app
         .dialog()
         .file()
         .add_filter("Images", &["png", "svg", "jpg", "jpeg"])
         .blocking_pick_file();
-    Ok(path
-        .and_then(|path| path.into_path().ok())
-        .map(|path| path.display().to_string()))
+    let Some(path) = path.and_then(|file| file.into_path().ok()) else {
+        return Ok(None);
+    };
+    let preview = crate::desktop::icons::data_url(&path).map(Into::into);
+    Ok(Some(PickedIcon {
+        path: path.display().to_string().into(),
+        preview,
+    }))
 }
 
 /// Well-known installation locations, for display in settings.

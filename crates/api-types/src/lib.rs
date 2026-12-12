@@ -135,6 +135,7 @@ pub struct InstallPreview {
     pub kind: BundleKind,
     pub name: Box<str>,
     pub version: Option<Box<str>>,
+    pub generic_name: Option<Box<str>>,
     pub comment: Option<Box<str>>,
     /// Icon encoded as a `data:` URL.
     pub icon: Option<Box<str>>,
@@ -142,6 +143,9 @@ pub struct InstallPreview {
     pub categories: Vec<Box<str>>,
     #[serde(default)]
     pub mime_types: Vec<Box<str>>,
+    #[serde(default)]
+    pub terminal: bool,
+    pub startup_wm_class: Option<Box<str>>,
     /// Executable that will be installed, relative to the bundle root.
     pub executable: Option<Box<str>>,
     /// Other executables the user may choose instead.
@@ -156,6 +160,15 @@ pub struct InstallPreview {
     pub payload_size: u64,
     /// Lowercase hex SHA-256 of the source bundle.
     pub source_sha256: Box<str>,
+}
+
+/// Result of choosing an icon file from disk.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PickedIcon {
+    pub path: Box<str>,
+    /// Icon encoded as a `data:` URL for immediate preview.
+    pub preview: Option<Box<str>>,
 }
 
 /// User preferences.

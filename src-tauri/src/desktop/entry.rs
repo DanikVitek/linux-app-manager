@@ -85,6 +85,17 @@ impl DesktopFile {
         }
     }
 
+    /// Remove localized variants `key[...]` from `group`.
+    pub fn remove_localized(&mut self, group: &str, key: &str) {
+        if let Some(entries) = self.groups.get_mut(group) {
+            entries.retain(|existing, _| {
+                !existing
+                    .strip_prefix(key)
+                    .is_some_and(|rest| rest.starts_with('[') && rest.ends_with(']'))
+            });
+        }
+    }
+
     /// The group names present in the file.
     pub fn group_names(&self) -> impl Iterator<Item = &str> {
         self.groups.keys().map(String::as_str)
@@ -134,12 +145,8 @@ impl DesktopEntry {
             name,
             generic_name: localized(&file, "Desktop Entry", "GenericName", locale),
             comment: localized(&file, "Desktop Entry", "Comment", locale),
-            icon: file
-                .get("Desktop Entry", "Icon")
-                .map(|s| s.into()),
-            exec: file
-                .get("Desktop Entry", "Exec")
-                .map(|s| s.into()),
+            icon: file.get("Desktop Entry", "Icon").map(|s| s.into()),
+            exec: file.get("Desktop Entry", "Exec").map(|s| s.into()),
             categories,
             mime_types,
             no_display: is_true(file.get("Desktop Entry", "NoDisplay")),
