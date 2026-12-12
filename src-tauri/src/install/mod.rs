@@ -831,6 +831,10 @@ fn set_executable(path: &Path) -> Result<(), Error> {
 }
 
 fn copy_tree(from: &Path, to: &Path) -> Result<(), Error> {
+    use std::os::unix::fs::PermissionsExt as _;
+
+    use walkdir::os::unix::PermissionsExt as _;
+
     for walked in WalkDir::new(from)
         .follow_links(false)
         .into_iter()
@@ -855,7 +859,8 @@ fn copy_tree(from: &Path, to: &Path) -> Result<(), Error> {
             }
             std::fs::copy(walked.path(), &destination)?;
             if let Ok(metadata) = walked.metadata() {
-                let _ = std::fs::set_permissions(&destination, metadata.permissions());
+                let perms = std::fs::Permissions::from_mode(metadata.permissions().mode());
+                let _ = std::fs::set_permissions(&destination, perms);
             }
         }
     }

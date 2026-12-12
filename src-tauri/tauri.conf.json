@@ -6,7 +6,7 @@
   "build": {
     "beforeDevCommand": "RUSTFLAGS=\"--cfg erase_components\" trunk serve",
     "devUrl": "http://localhost:1420",
-    "beforeBuildCommand": "trunk build --release",
+    "beforeBuildCommand": "trunk build --release --cargo-profile wasm-release",
     "frontendDist": "../dist"
   },
   "app": {

@@ -5,7 +5,12 @@
     <meta name="viewport" content="width=device-width, initial-scale=1" />
     <title>Linux App Manager</title>
     <link data-trunk rel="css" href="styles.css" />
-    <link data-trunk rel="rust" data-wasm-opt="z" />
+    <link
+      data-trunk
+      rel="rust"
+      data-wasm-opt="z"
+      data-wasm-opt-params="--enable-bulk-memory --enable-bulk-memory-opt --enable-multivalue --enable-mutable-globals --enable-nontrapping-float-to-int --enable-reference-types --enable-sign-ext"
+    />
   </head>
   <body></body>
 </html>
