@@ -1,0 +1,93 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" width="512" height="512" viewBox="0 0 512 512">
+  <defs>
+    <filter id="filter-1" filterUnits="userSpaceOnUse" x="22.5" y="442.5" width="467" height="39" color-interpolation-filters="sRGB"><feGaussianBlur in="SourceGraphic" stdDeviation="2.5"/></filter>
+    <linearGradient id="linear-gradient-1" x1="256" y1="336" x2="256" y2="404" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#ecc89b"/>
+      <stop offset="1" stop-color="#d49b60"/>
+    </linearGradient>
+    <linearGradient id="linear-gradient-2" x1="256" y1="400" x2="256" y2="456" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#a66734"/>
+      <stop offset="0.55" stop-color="#7e4920"/>
+      <stop offset="1" stop-color="#5e3413"/>
+    </linearGradient>
+    <filter id="filter-2" filterUnits="userSpaceOnUse" x="56.754" y="337" width="191.246" height="65" color-interpolation-filters="sRGB"><feGaussianBlur in="SourceGraphic" stdDeviation="2"/></filter>
+    <filter id="filter-3" filterUnits="userSpaceOnUse" x="61.389" y="342.75" width="176.861" height="50.5" color-interpolation-filters="sRGB"><feGaussianBlur in="SourceGraphic" stdDeviation="0.75"/></filter>
+    <filter id="filter-4" filterUnits="userSpaceOnUse" x="263" y="339" width="194" height="56" color-interpolation-filters="sRGB"><feGaussianBlur in="SourceGraphic" stdDeviation="3"/></filter>
+    <linearGradient id="linear-gradient-3" x1="83" y1="97" x2="218" y2="126" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#fbf6ec"/>
+      <stop offset="1" stop-color="#e5d9c3"/>
+    </linearGradient>
+    <linearGradient id="linear-gradient-4" x1="168" y1="94" x2="228" y2="384" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#fb7185"/>
+      <stop offset="1" stop-color="#e11d48"/>
+    </linearGradient>
+    <linearGradient id="linear-gradient-5" x1="64" y1="128" x2="168" y2="384" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#f43f5e"/>
+      <stop offset="1" stop-color="#be123c"/>
+    </linearGradient>
+    <linearGradient id="linear-gradient-6" x1="291" y1="45" x2="434" y2="74" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#fbf6ec"/>
+      <stop offset="1" stop-color="#e5d9c3"/>
+    </linearGradient>
+    <linearGradient id="linear-gradient-7" x1="384" y1="42" x2="444" y2="320" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#60a5fa"/>
+      <stop offset="1" stop-color="#2563eb"/>
+    </linearGradient>
+    <linearGradient id="linear-gradient-8" x1="272" y1="76" x2="384" y2="320" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#3b82f6"/>
+      <stop offset="1" stop-color="#1d4ed8"/>
+    </linearGradient>
+    <filter id="filter-5" filterUnits="userSpaceOnUse" x="265.5" y="193.5" width="185" height="59" color-interpolation-filters="sRGB"><feGaussianBlur in="SourceGraphic" stdDeviation="1.5"/></filter>
+    <linearGradient id="linear-gradient-9" x1="396" y1="114" x2="456" y2="236" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#f59e0b"/>
+      <stop offset="1" stop-color="#b45309"/>
+    </linearGradient>
+    <linearGradient id="linear-gradient-10" x1="256" y1="148" x2="396" y2="236" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#fde047"/>
+      <stop offset="0.55" stop-color="#f59e0b"/>
+      <stop offset="1" stop-color="#d97706"/>
+    </linearGradient>
+  </defs>
+  <title>Artboard 1</title>
+  <g id="Layer_1" data-name="Layer 1">
+    <g filter="url(#filter-1)">
+      <ellipse id="Shelf_Ambient_Shadow" data-name="Shelf Ambient Shadow" cx="256" cy="462" rx="224" ry="10" fill="#1c1917" opacity="0.2"/>
+    </g>
+    <path id="Shelf_Top_Plank" data-name="Shelf Top Plank" d="M72 336 L440 336 C452 336 460 341 465 352 L487 401 C488 403 486 404 480 404 L32 404 C26 404 24 403 25 401 L47 352 C52 341 60 336 72 336 Z" fill="url(#linear-gradient-1)" stroke="#b37a42" stroke-width="2" stroke-miterlimit="10"/>
+    <path id="Shelf_Front_Edge" data-name="Shelf Front Edge" d="M28 400 L484 400 C486.67 400 488 401.33 488 404 L488 440 C488 450 482 456 472 456 L40 456 C30 456 24 450 24 440 L24 404 C24 401.33 25.33 400 28 400 Z" fill="url(#linear-gradient-2)"/>
+    <line id="Shelf_Front_Highlight" data-name="Shelf Front Highlight" x1="32" y1="402" x2="480" y2="402" fill="none" stroke="#fef3c7" stroke-width="3.5" stroke-linecap="round" stroke-miterlimit="10" opacity="0.5"/>
+    <g filter="url(#filter-2)">
+      <path id="Left_Book_Soft_Ground_Shadow" data-name="Left Book Soft Ground Shadow" d="M68 380 L168 378 L230 345 L240 355 L174 394 L72 394 C66 394 64 391 65 386 Z" fill="#3d1a05" opacity="0.22"/>
+    </g>
+    <g filter="url(#filter-3)">
+      <path id="Left_Book_Ambient_Occlusion" data-name="Left Book Ambient Occlusion" d="M68 381 L168 380 L228 347 L234 353 L172 389 L70 389 C66 389 65 387 66 384 Z" fill="#2b1102" opacity="0.32"/>
+    </g>
+    <g filter="url(#filter-4)">
+      <polygon id="Floating_Book_Cast_Shadow" data-name="Floating Book Cast Shadow" points="274,384 386,384 446,350 334,350" fill="#451f07" opacity="0.22"/>
+    </g>
+    <polygon id="Left_Book_Top_Rim" data-name="Left Book Top Rim" points="70,128 130,94 228,94 168,128" fill="#9f1239"/>
+    <polygon id="Left_Book_Top_Pages" data-name="Left Book Top Pages" points="83,126 136,97 218,97 165,126" fill="url(#linear-gradient-3)"/>
+    <polygon id="Left_Book_Right_Side" data-name="Left Book Right Side" points="168,128 228,94 228,350 168,384" fill="url(#linear-gradient-4)"/>
+    <path id="Left_Book_Spine" data-name="Left Book Spine" d="M76 128 L168 128 L168 384 L76 384 C68 384 64 380 64 372 L64 140 C64 132 68 128 76 128 Z" fill="url(#linear-gradient-5)"/>
+    <line id="Left_Book_Ridge_Highlight" data-name="Left Book Ridge Highlight" x1="168" y1="130" x2="168" y2="382" fill="none" stroke="#ffffff" stroke-width="4" stroke-linecap="round" stroke-miterlimit="10" opacity="0.38"/>
+    <polygon id="Right_Book_Top_Rim" data-name="Right Book Top Rim" points="278,76 338,42 444,42 384,76" fill="#1e3a8a"/>
+    <polygon id="Right_Book_Top_Pages" data-name="Right Book Top Pages" points="291,74 344,45 434,45 381,74" fill="url(#linear-gradient-6)"/>
+    <polygon id="Right_Book_Right_Side" data-name="Right Book Right Side" points="384,76 444,42 444,286 384,320" fill="url(#linear-gradient-7)"/>
+    <path id="Right_Book_Spine" data-name="Right Book Spine" d="M284 76 L384 76 L384 320 L284 320 C276 320 272 316 272 308 L272 88 C272 80 276 76 284 76 Z" fill="url(#linear-gradient-8)"/>
+    <line id="Right_Book_Ridge_Highlight" data-name="Right Book Ridge Highlight" x1="384" y1="78" x2="384" y2="318" fill="none" stroke="#ffffff" stroke-width="4" stroke-linecap="round" stroke-miterlimit="10" opacity="0.4"/>
+    <g filter="url(#filter-5)">
+      <polygon id="Archive_Band_Cast_Shadow" data-name="Archive Band Cast Shadow" points="272,234 384,234 444,200 444,212 384,246 272,246" fill="#0f172a" opacity="0.24"/>
+    </g>
+    <polygon id="Archive_Band_Right_Wrap" data-name="Archive Band Right Wrap" points="396,148 456,114 456,202 396,236" fill="url(#linear-gradient-9)"/>
+    <path id="Archive_Band_Front_Wrap" data-name="Archive Band Front Wrap" d="M266 148 L396 148 L396 236 L266 236 C259.33 236 256 232.67 256 226 L256 158 C256 151.33 259.33 148 266 148 Z" fill="url(#linear-gradient-10)"/>
+    <line id="Archive_Band_Corner_Highlight" data-name="Archive Band Corner Highlight" x1="396" y1="150" x2="396" y2="234" fill="none" stroke="#fef3c7" stroke-width="3.5" stroke-linecap="round" stroke-miterlimit="10" opacity="0.48"/>
+    <path id="Archive_Zipper_Track" data-name="Archive Zipper Track" d="M270 176 L382 176 C386.418 176 390 179.582 390 184 L390 200 C390 204.418 386.418 208 382 208 L270 208 C265.582 208 262 204.418 262 200 L262 184 C262 179.582 265.582 176 270 176 Z" fill="#78350f" opacity="0.46"/>
+    <path id="Zip_Tooth_1" data-name="Zip Tooth 1" d="M271.5 177 L280.5 177 C282.433 177 284 178.567 284 180.5 L284 186.5 C284 188.433 282.433 190 280.5 190 L271.5 190 C269.567 190 268 188.433 268 186.5 L268 180.5 C268 178.567 269.567 177 271.5 177 Z" fill="#fffbeb"/>
+    <path id="Zip_Tooth_2" data-name="Zip Tooth 2" d="M288.5 194 L297.5 194 C299.433 194 301 195.567 301 197.5 L301 203.5 C301 205.433 299.433 207 297.5 207 L288.5 207 C286.567 207 285 205.433 285 203.5 L285 197.5 C285 195.567 286.567 194 288.5 194 Z" fill="#fffbeb"/>
+    <path id="Zip_Tooth_3" data-name="Zip Tooth 3" d="M305.5 177 L314.5 177 C316.433 177 318 178.567 318 180.5 L318 186.5 C318 188.433 316.433 190 314.5 190 L305.5 190 C303.567 190 302 188.433 302 186.5 L302 180.5 C302 178.567 303.567 177 305.5 177 Z" fill="#fffbeb"/>
+    <path id="Zip_Tooth_4" data-name="Zip Tooth 4" d="M322.5 194 L331.5 194 C333.433 194 335 195.567 335 197.5 L335 203.5 C335 205.433 333.433 207 331.5 207 L322.5 207 C320.567 207 319 205.433 319 203.5 L319 197.5 C319 195.567 320.567 194 322.5 194 Z" fill="#fffbeb"/>
+    <path id="Zip_Pull_Tab" data-name="Zip Pull Tab" d="M353 174 L377 174 C381.971 174 386 178.029 386 183 L386 201 C386 205.971 381.971 210 377 210 L353 210 C348.029 210 344 205.971 344 201 L344 183 C344 178.029 348.029 174 353 174 Z" fill="#fef3c7" stroke="#92400e" stroke-width="4.5" stroke-miterlimit="10"/>
+    <path id="Zip_Pull_Hole" data-name="Zip Pull Hole" d="M371 186 L374 186 C376.209 186 378 187.791 378 190 L378 194 C378 196.209 376.209 198 374 198 L371 198 C368.791 198 367 196.209 367 194 L367 190 C367 187.791 368.791 186 371 186 Z" fill="#92400e"/>
+  </g>
+</svg>
