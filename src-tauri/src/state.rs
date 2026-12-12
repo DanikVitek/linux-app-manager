@@ -53,4 +53,9 @@ impl AppState {
             .lock()
             .insert(key.to_owned(), value.map(|v| v.into()));
     }
+
+    /// Remove a cached icon entry so it is reloaded from disk next time.
+    pub fn invalidate_icon(&self, key: &str) {
+        self.icon_cache.lock().remove(key);
+    }
 }

@@ -29,6 +29,78 @@ pub const STANDARD_CATEGORIES: &[&str] = &[
 /// Maximum length of a sanitized desktop category identifier.
 pub const MAX_CATEGORY_LEN: usize = 64;
 
+/// Maximum length of a sanitized `.desktop` file stem (application id).
+pub const MAX_DESKTOP_ID_LEN: usize = 128;
+
+/// Sanitize a user-entered `.desktop` file stem (application id).
+///
+/// Strips an optional trailing `.desktop` suffix, keeps ASCII alphanumeric
+/// characters, `-`, `_`, and single `.`, maps whitespace runs to `-`, rejects
+/// path separators and `..` traversal, trims leading/trailing punctuation, and
+/// caps length. Returns `None` if nothing valid remains.
+pub fn sanitize_desktop_id(raw: &str) -> Option<Box<str>> {
+    let mut trimmed = raw.trim();
+    while trimmed.len() >= 8
+        && trimmed.as_bytes()[trimmed.len() - 8..].eq_ignore_ascii_case(b".desktop")
+    {
+        trimmed = trimmed[..trimmed.len() - 8].trim();
+    }
+    if trimmed.is_empty() {
+        return None;
+    }
+
+    let mut out = String::with_capacity(trimmed.len().min(MAX_DESKTOP_ID_LEN));
+    let mut pending_sep: Option<char> = None;
+
+    for ch in trimmed.chars() {
+        if ch.is_ascii_alphanumeric() {
+            if let Some(sep) = pending_sep.take()
+                && !out.is_empty()
+            {
+                if out.len() + 2 > MAX_DESKTOP_ID_LEN {
+                    break;
+                }
+                out.push(sep);
+            }
+            if out.len() >= MAX_DESKTOP_ID_LEN {
+                break;
+            }
+            out.push(ch);
+        } else if ch == '_' && !out.is_empty() {
+            if let Some(sep) = pending_sep.take() {
+                if out.len() + 2 > MAX_DESKTOP_ID_LEN {
+                    break;
+                }
+                out.push(sep);
+            }
+            if out.len() >= MAX_DESKTOP_ID_LEN {
+                break;
+            }
+            out.push('_');
+        } else if ch == '.' && !out.is_empty() && !out.ends_with('.') {
+            pending_sep = Some('.');
+        } else if (ch == '-' || ch.is_whitespace()) && !out.is_empty() && pending_sep != Some('.') {
+            pending_sep = Some('-');
+        }
+    }
+
+    loop {
+        while out.ends_with(['.', '-', '_']) {
+            out.pop();
+        }
+        if out.len() >= 8 && out[out.len() - 8..].eq_ignore_ascii_case(".desktop") {
+            out.truncate(out.len() - 8);
+            continue;
+        }
+        break;
+    }
+    if out.is_empty() {
+        return None;
+    }
+
+    Some(out.into_boxed_str())
+}
+
 /// Sanitize a user-entered desktop category identifier.
 ///
 /// Keeps ASCII alphanumeric characters, `-`, and `_`; maps whitespace runs to
@@ -107,6 +179,8 @@ pub struct AppInfo {
     pub comment: Option<Box<str>>,
     /// Icon encoded as a `data:` URL, ready for an `` element.
     pub icon: Option<Box<str>>,
+    /// Raw `Icon=` value from the `.desktop` entry, if any.
+    pub icon_name: Option<Box<str>>,
     /// Freedesktop main category ids, e.g. `Development`.
     #[serde(default)]
     pub categories: Vec<Box<str>>,
@@ -119,9 +193,15 @@ pub struct AppInfo {
     /// MIME types and URI schemes handled by the application.
     #[serde(default)]
     pub mime_types: Vec<Box<str>>,
+    #[serde(default)]
+    pub terminal: bool,
+    pub startup_wm_class: Option<Box<str>>,
     pub desktop_file: Option<Box<str>>,
     /// Whether this application was installed by the app manager.
     pub managed: bool,
+    /// Whether this application's `.desktop` file can be renamed directly.
+    #[serde(default)]
+    pub can_rename: bool,
 }
 
 /// A package known to a system package manager.
@@ -243,6 +323,38 @@ pub struct PickedIcon {
     pub preview: Option<Box<str>>,
 }
 
+/// Request to update properties of an already installed application.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct UpdateAppRequest {
+    /// Current application id (desktop entry id).
+    pub id: Box<str>,
+    /// New desktop entry id (filename stem without `.desktop`), if renaming.
+    pub desktop_id: Option<Box<str>>,
+    /// New application display name (`Name`).
+    pub name: Option<Box<str>>,
+    /// New version (`X-Version` and manifest version for managed apps).
+    pub version: Option<Box<str>>,
+    /// New generic name (`GenericName`); `Some("")` clears it.
+    pub generic_name: Option<Box<str>>,
+    /// New comment (`Comment`); `Some("")` clears it.
+    pub comment: Option<Box<str>>,
+    /// Path to a new icon image file to install into the user hicolor theme.
+    pub icon_path: Option<Box<str>>,
+    /// Manual icon name (`Icon`); `Some("")` clears it when no `icon_path` is set.
+    pub icon_name: Option<Box<str>>,
+    /// Replacement desktop categories (`None` keeps existing).
+    #[serde(default)]
+    pub categories: Option<Vec<Box<str>>>,
+    /// Replacement MIME types (`None` keeps existing).
+    #[serde(default)]
+    pub mime_types: Option<Vec<Box<str>>>,
+    /// Override whether the application runs in a terminal.
+    pub terminal: Option<bool>,
+    /// New `StartupWMClass`; `Some("")` clears it.
+    pub startup_wm_class: Option<Box<str>>,
+}
+
 /// User preferences.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -284,7 +396,7 @@ mod tests {
 
     proptest! {
         #[test]
-        fn sanitize_category_invariants_and_idempotence(raw in ".*") {
+        fn sanitize_category_valid_characters_and_bounds(raw in ".*") {
             if let Some(clean) = sanitize_category(&raw) {
                 prop_assert!(!clean.is_empty());
                 prop_assert!(clean.len() <= MAX_CATEGORY_LEN);
@@ -296,6 +408,12 @@ mod tests {
                 prop_assert!(!clean.starts_with(['-', '_']));
                 prop_assert!(!clean.ends_with(['-', '_']));
                 prop_assert!(!clean.contains("--"));
+            }
+        }
+
+        #[test]
+        fn sanitize_category_is_idempotent(raw in ".*") {
+            if let Some(clean) = sanitize_category(&raw) {
                 let twice = sanitize_category(&clean);
                 prop_assert_eq!(twice.as_deref(), Some(clean.as_ref()));
             }
@@ -323,6 +441,33 @@ mod tests {
             let input = format!("{prefix}{mangled}{suffix}");
             let result = sanitize_category(&input);
             prop_assert_eq!(result.as_deref(), Some(canonical));
+        }
+
+        #[test]
+        fn sanitize_desktop_id_valid_characters_and_bounds(raw in ".*") {
+            if let Some(clean) = sanitize_desktop_id(&raw) {
+                prop_assert!(!clean.is_empty());
+                prop_assert!(clean.len() <= MAX_DESKTOP_ID_LEN);
+                prop_assert!(
+                    clean
+                        .bytes()
+                        .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.'))
+                );
+                prop_assert!(!clean.starts_with(['.', '-', '_']));
+                prop_assert!(!clean.ends_with(['.', '-', '_']));
+                prop_assert!(!clean.contains(".."));
+                prop_assert!(!clean.contains("--"));
+                prop_assert!(!clean.contains('/'));
+                prop_assert!(!clean.contains('\\'));
+            }
+        }
+
+        #[test]
+        fn sanitize_desktop_id_is_idempotent(raw in ".*") {
+            if let Some(clean) = sanitize_desktop_id(&raw) {
+                let twice = sanitize_desktop_id(&clean);
+                prop_assert_eq!(twice.as_deref(), Some(clean.as_ref()));
+            }
         }
     }
 }

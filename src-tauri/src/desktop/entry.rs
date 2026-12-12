@@ -25,6 +25,8 @@ pub struct DesktopEntry {
     pub exec: Option<Box<str>>,
     pub categories: Vec<Box<str>>,
     pub mime_types: Vec<Box<str>>,
+    pub terminal: bool,
+    pub startup_wm_class: Option<Box<str>>,
     pub no_display: bool,
     pub hidden: bool,
     pub version: Option<Box<str>>,
@@ -149,6 +151,10 @@ impl DesktopEntry {
             exec: file.get("Desktop Entry", "Exec").map(|s| s.into()),
             categories,
             mime_types,
+            terminal: is_true(file.get("Desktop Entry", "Terminal")),
+            startup_wm_class: file
+                .get("Desktop Entry", "StartupWMClass")
+                .map(|s| s.into()),
             no_display: is_true(file.get("Desktop Entry", "NoDisplay")),
             hidden: is_true(file.get("Desktop Entry", "Hidden")),
             version: file
@@ -522,7 +528,7 @@ NoDisplay=false
             }
 
             #[test]
-            fn rewrite_exec_replaces_program_and_keeps_field_codes(
+            fn rewrite_exec_replaces_program(
                 env_vars in prop::collection::vec(("[A-Z]{1,6}", "[a-z0-9]{1,8}"), 0..3),
                 old_prog in "/[a-z0-9_/-]{1,20}",
                 new_prog in "/[a-z0-9 _/-]{1,20}",
@@ -543,11 +549,48 @@ NoDisplay=false
                 let rewritten = rewrite_exec(&exec, &new_prog);
                 let program = exec_program(&rewritten);
                 prop_assert_eq!(program.as_deref(), Some(new_prog.as_str()));
+            }
+
+            #[test]
+            fn rewrite_exec_preserves_field_codes(
+                env_vars in prop::collection::vec(("[A-Z]{1,6}", "[a-z0-9]{1,8}"), 0..3),
+                old_prog in "/[a-z0-9_/-]{1,20}",
+                new_prog in "/[a-z0-9 _/-]{1,20}",
+                codes in prop::collection::vec(prop_oneof![Just("%U"), Just("%F"), Just("%u"), Just("%f")], 0..3),
+            ) {
+                let mut parts: Vec<String> = Vec::new();
+                if !env_vars.is_empty() {
+                    parts.push("env".to_owned());
+                    for (k, v) in env_vars {
+                        parts.push(format!("{k}={v}"));
+                    }
+                }
+                parts.push(quote_exec_arg(&old_prog));
+                for code in &codes {
+                    parts.push((*code).to_owned());
+                }
+                let exec = parts.join(" ");
+                let rewritten = rewrite_exec(&exec, &new_prog);
                 prop_assert_eq!(field_codes(&rewritten), field_codes(&exec));
             }
 
             #[test]
-            fn remove_localized_strips_variants_and_keeps_base(
+            fn remove_localized_strips_localized_variants(
+                base in "[A-Za-z0-9 ]{1,16}",
+                uk in "[A-Za-z0-9 ]{1,16}",
+            ) {
+                let mut file = DesktopFile::default();
+                file.set("Desktop Entry", "Name", &base);
+                file.set("Desktop Entry", "Name[uk]", &uk);
+                file.set("Desktop Entry", "Name[uk_UA]", &uk);
+
+                file.remove_localized("Desktop Entry", "Name");
+                prop_assert_eq!(file.get("Desktop Entry", "Name[uk]"), None);
+                prop_assert_eq!(file.get("Desktop Entry", "Name[uk_UA]"), None);
+            }
+
+            #[test]
+            fn remove_localized_preserves_base_and_other_keys(
                 base in "[A-Za-z0-9 ]{1,16}",
                 uk in "[A-Za-z0-9 ]{1,16}",
                 other in "[A-Za-z0-9 ]{1,16}",
@@ -555,13 +598,10 @@ NoDisplay=false
                 let mut file = DesktopFile::default();
                 file.set("Desktop Entry", "Name", &base);
                 file.set("Desktop Entry", "Name[uk]", &uk);
-                file.set("Desktop Entry", "Name[uk_UA]", &uk);
                 file.set("Desktop Entry", "Comment[uk]", &other);
 
                 file.remove_localized("Desktop Entry", "Name");
                 prop_assert_eq!(file.get("Desktop Entry", "Name"), Some(base.as_str()));
-                prop_assert_eq!(file.get("Desktop Entry", "Name[uk]"), None);
-                prop_assert_eq!(file.get("Desktop Entry", "Name[uk_UA]"), None);
                 prop_assert_eq!(file.get("Desktop Entry", "Comment[uk]"), Some(other.as_str()));
             }
         }

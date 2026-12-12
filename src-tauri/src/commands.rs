@@ -10,6 +10,7 @@ use api_types::{
     PickedIcon,
     Settings,
     SystemPackage,
+    UpdateAppRequest,
 };
 use tauri::{
     AppHandle,
@@ -67,7 +68,21 @@ pub async fn inspect_install(
 #[tauri::command]
 pub async fn install_app(app: AppHandle, request: InstallRequest) -> Result<AppInfo, CommandError> {
     let (install_root, locale) = context(&app)?;
-    run_blocking(move || install::install(&install_root, locale.as_deref(), request)).await
+    let info =
+        run_blocking(move || install::install(&install_root, locale.as_deref(), request)).await?;
+    if let Some(icon_name) = info.icon_name.as_deref() {
+        app.state::<AppState>().invalidate_icon(icon_name);
+    }
+    Ok(info)
+}
+
+/// Update properties (and optionally rename the `.desktop` file) of an installed application.
+#[tauri::command]
+pub async fn update_app(
+    app: AppHandle,
+    request: UpdateAppRequest,
+) -> Result<AppInfo, CommandError> {
+    run_blocking(move || apps::update(&app, request)).await
 }
 
 /// Uninstall an application managed by this app.

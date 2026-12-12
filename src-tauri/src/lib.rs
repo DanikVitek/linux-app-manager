@@ -10,7 +10,7 @@ mod state;
 mod util;
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
-#[allow(
+#[expect(
     clippy::disallowed_types,
     reason = "Tauri's generated context uses std collections internally"
 )]
@@ -29,6 +29,7 @@ pub fn run() {
             commands::list_apps,
             commands::inspect_install,
             commands::install_app,
+            commands::update_app,
             commands::uninstall_app,
             commands::list_system_packages,
             commands::get_settings,

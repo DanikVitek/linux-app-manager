@@ -1,9 +1,17 @@
-//! Application listing and desktop integration commands.
+//! Application listing, editing, and desktop integration commands.
+
+use std::path::{
+    Path,
+    PathBuf,
+};
 
 use api_types::{
     AppInfo,
     AppSource,
     Settings,
+    UpdateAppRequest,
+    sanitize_category,
+    sanitize_desktop_id,
 };
 use hashbrown::{
     HashMap,
@@ -14,14 +22,20 @@ use tauri::{
     Manager as _,
 };
 
+use crate::desktop::entry::{
+    DesktopEntry,
+    DesktopFile,
+};
 use crate::desktop::{
     categories,
+    entry,
     icons,
 };
 use crate::error::Error;
 use crate::state::AppState;
 use crate::{
     desktop,
+    install,
     paths,
     registry,
 };
@@ -40,10 +54,15 @@ pub fn list(app: &AppHandle) -> Result<Vec<AppInfo>, Error> {
     let settings = state.settings();
     let locale = effective_locale(&settings);
     let install_root = state.install_root()?;
+    let applications_dir = paths::applications_dir();
     let manifests = registry::list(&install_root);
     let by_id: HashMap<&str, &registry::Manifest> = manifests
         .iter()
         .map(|manifest| (&*manifest.id, manifest))
+        .collect();
+    let by_desktop: HashMap<&Path, &registry::Manifest> = manifests
+        .iter()
+        .map(|manifest| (manifest.desktop_file.as_path(), manifest))
         .collect();
 
     let entries = desktop::scan(locale.as_deref(), settings.show_hidden);
@@ -51,8 +70,14 @@ pub fn list(app: &AppHandle) -> Result<Vec<AppInfo>, Error> {
     let mut apps: Vec<AppInfo> = Vec::with_capacity(entries.len() + manifests.len());
 
     for entry in entries {
+        let manifest = by_id
+            .get(entry.id.as_ref())
+            .or_else(|| by_desktop.get(entry.path.as_path()))
+            .copied();
+        if let Some(m) = manifest {
+            seen.insert(m.id.clone());
+        }
         seen.insert(entry.id.clone());
-        let manifest = by_id.get(entry.id.as_ref()).copied();
         let source = match manifest.map(|manifest| manifest.source) {
             Some(registry::ManifestSource::AppImage) => AppSource::ManagedAppImage,
             Some(registry::ManifestSource::Archive) => AppSource::ManagedArchive,
@@ -66,27 +91,30 @@ pub fn list(app: &AppHandle) -> Result<Vec<AppInfo>, Error> {
             .icon
             .as_deref()
             .and_then(|name| cached_icon(&state, name));
+        let can_rename = manifest.is_some() || entry.path.starts_with(&applications_dir);
         apps.push(AppInfo {
             id: entry.id,
             name: entry.name,
             generic_name: entry.generic_name,
             comment: entry.comment,
             icon,
+            icon_name: entry.icon,
             categories: categories::main_categories(&entry.categories),
             desktop_categories: entry.categories,
             source,
             version,
-            executable: entry
-                .exec
-                .as_deref()
-                .and_then(crate::desktop::entry::exec_program),
+            executable: entry.exec.as_deref().and_then(entry::exec_program),
             mime_types: entry.mime_types,
+            terminal: entry.terminal,
+            startup_wm_class: entry.startup_wm_class,
             desktop_file: Some(entry.path.display().to_string().into()),
             managed: manifest.is_some(),
+            can_rename,
         });
     }
 
     drop(by_id);
+    drop(by_desktop);
     for manifest in manifests {
         if seen.contains(&manifest.id) {
             continue;
@@ -101,6 +129,7 @@ pub fn list(app: &AppHandle) -> Result<Vec<AppInfo>, Error> {
             generic_name: None,
             comment: None,
             icon,
+            icon_name: manifest.icon_name.clone(),
             categories: Vec::new(),
             desktop_categories: Vec::new(),
             source: match manifest.source {
@@ -110,13 +139,458 @@ pub fn list(app: &AppHandle) -> Result<Vec<AppInfo>, Error> {
             version: manifest.version.clone(),
             executable: Some(manifest.executable.display().to_string().into()),
             mime_types: manifest.mime_types.clone(),
+            terminal: false,
+            startup_wm_class: None,
             desktop_file: Some(manifest.desktop_file.display().to_string().into()),
             managed: true,
+            can_rename: true,
         });
     }
 
     apps.sort_by_key(|app| app.name.to_lowercase());
     Ok(apps)
+}
+
+/// Update properties (and optionally rename the `.desktop` file) of an installed application.
+pub fn update(app: &AppHandle, request: UpdateAppRequest) -> Result<AppInfo, Error> {
+    let state = app.state::<AppState>();
+    let settings = state.settings();
+    let locale = effective_locale(&settings);
+    let install_root = state.install_root()?;
+    let (info, invalidated_icons) = update_in_root(&install_root, locale.as_deref(), request)?;
+    for icon_key in invalidated_icons {
+        state.invalidate_icon(&icon_key);
+    }
+    Ok(info)
+}
+
+pub(crate) fn update_in_root(
+    install_root: &Path,
+    locale: Option<&str>,
+    request: UpdateAppRequest,
+) -> Result<(AppInfo, Vec<String>), Error> {
+    let applications_dir = paths::applications_dir();
+    let bin_dir = paths::bin_dir();
+
+    let mut manifest = registry::find(install_root, &request.id);
+    let existing_desktop_path = manifest
+        .as_ref()
+        .map(|m| m.desktop_file.clone())
+        .filter(|path| path.is_file())
+        .or_else(|| find_desktop_file(&request.id, locale));
+
+    if manifest.is_none() && existing_desktop_path.is_none() {
+        return Err(Error::NotFound(format!(
+            "no application found with id {}",
+            request.id
+        )));
+    }
+
+    let target_id: Box<str> = match request.desktop_id.as_deref() {
+        Some(raw) => sanitize_desktop_id(raw)
+            .ok_or_else(|| Error::msg("desktop file name must not be empty"))?,
+        None => request.id.clone(),
+    };
+    let renaming = target_id != request.id;
+
+    if renaming {
+        let user_owned = manifest.is_some()
+            || existing_desktop_path
+                .as_deref()
+                .is_some_and(|path| path.starts_with(&applications_dir));
+        if !user_owned {
+            return Err(Error::msg("cannot rename a system desktop entry"));
+        }
+    }
+
+    let target_desktop_path = applications_dir.join(format!("{target_id}.desktop"));
+    let new_payload_dir = install_root.join(target_id.as_ref());
+    let new_bin_link = bin_dir.join(target_id.as_ref());
+
+    if renaming {
+        if target_desktop_path.exists() {
+            return Err(Error::msg(format!(
+                "desktop entry already exists: {target_id}.desktop"
+            )));
+        }
+        if manifest.is_some() {
+            if new_payload_dir.exists() {
+                return Err(Error::msg(format!(
+                    "application directory already exists: {target_id}"
+                )));
+            }
+            if new_bin_link.exists() || new_bin_link.is_symlink() {
+                return Err(Error::msg(format!(
+                    "binary already exists: {}",
+                    new_bin_link.display()
+                )));
+            }
+        }
+    }
+
+    let mut file = existing_desktop_path
+        .as_deref()
+        .and_then(|path| DesktopFile::from_path(path).ok())
+        .unwrap_or_default();
+    file.set("Desktop Entry", "Type", "Application");
+
+    let mut invalidated_icons: Vec<String> = Vec::new();
+    if let Some(old_icon) = file.get("Desktop Entry", "Icon") {
+        invalidated_icons.push(old_icon.to_owned());
+    }
+
+    if let Some(raw_name) = request.name.as_deref() {
+        let trimmed = raw_name.trim();
+        if trimmed.is_empty() {
+            return Err(Error::msg("application name must not be empty"));
+        }
+        file.remove_localized("Desktop Entry", "Name");
+        file.set("Desktop Entry", "Name", trimmed);
+        if let Some(m) = manifest.as_mut() {
+            m.name = Box::from(trimmed);
+        }
+    }
+
+    if let Some(raw_version) = request.version.as_deref() {
+        let trimmed = raw_version.trim();
+        if trimmed.is_empty() {
+            file.remove("Desktop Entry", "X-Version");
+            file.remove("Desktop Entry", "X-AppImage-Version");
+            if let Some(m) = manifest.as_mut() {
+                m.version = None;
+            }
+        } else {
+            let key = if file.get("Desktop Entry", "X-AppImage-Version").is_some() {
+                "X-AppImage-Version"
+            } else {
+                "X-Version"
+            };
+            file.set("Desktop Entry", key, trimmed);
+            if let Some(m) = manifest.as_mut() {
+                m.version = Some(Box::from(trimmed));
+            }
+        }
+    }
+
+    if let Some(raw_generic) = request.generic_name.as_deref() {
+        let trimmed = raw_generic.trim();
+        file.remove_localized("Desktop Entry", "GenericName");
+        if trimmed.is_empty() {
+            file.remove("Desktop Entry", "GenericName");
+        } else {
+            file.set("Desktop Entry", "GenericName", trimmed);
+        }
+    }
+
+    if let Some(raw_comment) = request.comment.as_deref() {
+        let trimmed = raw_comment.trim();
+        file.remove_localized("Desktop Entry", "Comment");
+        if trimmed.is_empty() {
+            file.remove("Desktop Entry", "Comment");
+        } else {
+            file.set("Desktop Entry", "Comment", trimmed);
+        }
+    }
+
+    if let Some(raw_categories) = request.categories.as_deref() {
+        let mut clean_cats: Vec<Box<str>> = Vec::with_capacity(raw_categories.len());
+        for raw in raw_categories {
+            if let Some(clean) = sanitize_category(raw)
+                && !clean_cats
+                    .iter()
+                    .any(|existing| existing.eq_ignore_ascii_case(&clean))
+            {
+                clean_cats.push(clean);
+            }
+        }
+        if clean_cats.is_empty() {
+            file.remove("Desktop Entry", "Categories");
+        } else {
+            let joined = clean_cats
+                .iter()
+                .map(Box::as_ref)
+                .collect::<Vec<_>>()
+                .join(";");
+            file.set("Desktop Entry", "Categories", &format!("{joined};"));
+        }
+    }
+
+    if let Some(raw_mimes) = request.mime_types.as_deref() {
+        let mut clean_mimes: Vec<Box<str>> = Vec::with_capacity(raw_mimes.len());
+        for raw in raw_mimes {
+            let trimmed = raw.trim();
+            if !trimmed.is_empty()
+                && !clean_mimes
+                    .iter()
+                    .any(|existing| existing.as_ref() == trimmed)
+            {
+                clean_mimes.push(Box::from(trimmed));
+            }
+        }
+        if clean_mimes.is_empty() {
+            file.remove("Desktop Entry", "MimeType");
+        } else {
+            let joined = clean_mimes
+                .iter()
+                .map(Box::as_ref)
+                .collect::<Vec<_>>()
+                .join(";");
+            file.set("Desktop Entry", "MimeType", &format!("{joined};"));
+        }
+        if let Some(m) = manifest.as_mut() {
+            m.mime_types = clean_mimes;
+        }
+    }
+
+    if let Some(terminal) = request.terminal {
+        file.set(
+            "Desktop Entry",
+            "Terminal",
+            if terminal { "true" } else { "false" },
+        );
+    }
+
+    if let Some(raw_wm_class) = request.startup_wm_class.as_deref() {
+        let trimmed = raw_wm_class.trim();
+        if trimmed.is_empty() {
+            file.remove("Desktop Entry", "StartupWMClass");
+        } else {
+            file.set("Desktop Entry", "StartupWMClass", trimmed);
+        }
+    }
+
+    let mut obsolete_icons: Vec<PathBuf> = Vec::new();
+    if let Some(icon_path) = request
+        .icon_path
+        .as_deref()
+        .map(str::trim)
+        .filter(|path| !path.is_empty())
+    {
+        let desired_name = request
+            .icon_name
+            .as_deref()
+            .map(str::trim)
+            .filter(|name| !name.is_empty());
+        let (new_icon_files, new_icon_name) =
+            install::install_manual_icon(Path::new(icon_path), &target_id, desired_name)?;
+        if let Some(icon_name) = new_icon_name {
+            file.set("Desktop Entry", "Icon", &icon_name);
+            invalidated_icons.push(icon_name.to_string());
+            if let Some(m) = manifest.as_mut() {
+                for old in &m.icon_files {
+                    if !new_icon_files.contains(old) {
+                        obsolete_icons.push(old.clone());
+                    }
+                }
+                m.icon_files = new_icon_files;
+                m.icon_name = Some(icon_name);
+            }
+        } else {
+            return Err(Error::msg("unsupported icon image file"));
+        }
+    } else if let Some(raw_icon_name) = request.icon_name.as_deref() {
+        let trimmed = raw_icon_name.trim();
+        if trimmed.is_empty() {
+            file.remove("Desktop Entry", "Icon");
+            if let Some(m) = manifest.as_mut() {
+                m.icon_name = None;
+            }
+        } else {
+            file.set("Desktop Entry", "Icon", trimmed);
+            invalidated_icons.push(trimmed.to_owned());
+            if let Some(m) = manifest.as_mut() {
+                m.icon_name = Some(Box::from(trimmed));
+            }
+        }
+    }
+
+    paths::ensure_dir(&applications_dir)?;
+
+    if let Some(mut m) = manifest {
+        let old_desktop_path = m.desktop_file.clone();
+        if renaming {
+            let old_payload_dir = m.payload_dir.clone();
+            let old_bin_link = m.bin_link.clone();
+            let new_executable = match m.executable.strip_prefix(&old_payload_dir) {
+                Ok(rel) => new_payload_dir.join(rel),
+                Err(_) => m.executable.clone(),
+            };
+
+            let payload_moved = if old_payload_dir.exists() {
+                std::fs::rename(&old_payload_dir, &new_payload_dir)?;
+                true
+            } else {
+                false
+            };
+
+            let migrate_result = (|| -> Result<(), Error> {
+                paths::ensure_dir(&bin_dir)?;
+                std::os::unix::fs::symlink(&new_executable, &new_bin_link)?;
+
+                let new_bin_str = new_bin_link.display().to_string();
+                let current_exec = file
+                    .get("Desktop Entry", "Exec")
+                    .map(str::to_owned)
+                    .unwrap_or_default();
+                let rewritten_exec = if current_exec.is_empty() {
+                    entry::quote_exec_arg(&new_bin_str)
+                } else {
+                    entry::rewrite_exec(&current_exec, &new_bin_str)
+                };
+                file.set("Desktop Entry", "Exec", &rewritten_exec);
+                file.set("Desktop Entry", "TryExec", &new_bin_str);
+                if file.get("Desktop Entry", "Path").is_some()
+                    && let Some(parent) = new_executable.parent()
+                {
+                    file.set("Desktop Entry", "Path", &parent.display().to_string());
+                }
+                let action_groups: Vec<String> = file
+                    .group_names()
+                    .filter(|group| group.starts_with("Desktop Action "))
+                    .map(str::to_owned)
+                    .collect();
+                for group in action_groups {
+                    if let Some(action_exec) = file.get(&group, "Exec").map(str::to_owned) {
+                        file.set(
+                            &group,
+                            "Exec",
+                            &entry::rewrite_exec(&action_exec, &new_bin_str),
+                        );
+                    }
+                }
+
+                std::fs::write(&target_desktop_path, file.render())?;
+
+                m.id = target_id.clone();
+                m.payload_dir = new_payload_dir.clone();
+                m.executable = new_executable;
+                m.bin_link = new_bin_link.clone();
+                m.desktop_file = target_desktop_path.clone();
+                m.write()?;
+                Ok(())
+            })();
+
+            if let Err(err) = migrate_result {
+                let _ = std::fs::remove_file(&target_desktop_path);
+                let _ = std::fs::remove_file(&new_bin_link);
+                if payload_moved {
+                    let _ = std::fs::rename(&new_payload_dir, &old_payload_dir);
+                }
+                return Err(err);
+            }
+
+            if old_bin_link != new_bin_link
+                && old_bin_link.starts_with(&bin_dir)
+                && (old_bin_link.is_symlink() || old_bin_link.is_file())
+            {
+                let _ = std::fs::remove_file(&old_bin_link);
+            }
+            if old_desktop_path != target_desktop_path
+                && old_desktop_path.starts_with(&applications_dir)
+            {
+                let _ = std::fs::remove_file(&old_desktop_path);
+            }
+        } else {
+            std::fs::write(&target_desktop_path, file.render())?;
+            m.desktop_file = target_desktop_path.clone();
+            m.write()?;
+        }
+
+        let hicolor_dir = paths::hicolor_dir();
+        for old_icon in obsolete_icons {
+            if old_icon.starts_with(&hicolor_dir) && old_icon.is_file() {
+                let _ = std::fs::remove_file(old_icon);
+            }
+        }
+
+        registry::update_desktop_database(&applications_dir);
+
+        let parsed = DesktopEntry::from_file(&target_desktop_path, target_id, locale)?;
+        let icon = parsed
+            .icon
+            .as_deref()
+            .and_then(|name| icons::resolve_icon(name).and_then(|p| icons::data_url(&p)))
+            .map(Into::into);
+        let info = AppInfo {
+            id: parsed.id,
+            name: parsed.name,
+            generic_name: parsed.generic_name,
+            comment: parsed.comment,
+            icon,
+            icon_name: parsed.icon,
+            categories: categories::main_categories(&parsed.categories),
+            desktop_categories: parsed.categories,
+            source: match m.source {
+                registry::ManifestSource::AppImage => AppSource::ManagedAppImage,
+                registry::ManifestSource::Archive => AppSource::ManagedArchive,
+            },
+            version: m.version.or(parsed.version),
+            executable: parsed.exec.as_deref().and_then(entry::exec_program),
+            mime_types: parsed.mime_types,
+            terminal: parsed.terminal,
+            startup_wm_class: parsed.startup_wm_class,
+            desktop_file: Some(target_desktop_path.display().to_string().into()),
+            managed: true,
+            can_rename: true,
+        };
+        return Ok((info, invalidated_icons));
+    }
+
+    // Unmanaged desktop entry: write to user applications dir (either in-place/rename or override).
+    std::fs::write(&target_desktop_path, file.render())?;
+    if renaming
+        && let Some(old_path) = existing_desktop_path
+        && old_path != target_desktop_path
+        && old_path.starts_with(&applications_dir)
+    {
+        let _ = std::fs::remove_file(old_path);
+    }
+    registry::update_desktop_database(&applications_dir);
+
+    let parsed = DesktopEntry::from_file(&target_desktop_path, target_id, locale)?;
+    let icon = parsed
+        .icon
+        .as_deref()
+        .and_then(|name| icons::resolve_icon(name).and_then(|p| icons::data_url(&p)))
+        .map(Into::into);
+    let source = if parsed.flatpak {
+        AppSource::Flatpak
+    } else {
+        AppSource::DesktopEntry
+    };
+    let info = AppInfo {
+        id: parsed.id,
+        name: parsed.name,
+        generic_name: parsed.generic_name,
+        comment: parsed.comment,
+        icon,
+        icon_name: parsed.icon,
+        categories: categories::main_categories(&parsed.categories),
+        desktop_categories: parsed.categories,
+        source,
+        version: parsed.version,
+        executable: parsed.exec.as_deref().and_then(entry::exec_program),
+        mime_types: parsed.mime_types,
+        terminal: parsed.terminal,
+        startup_wm_class: parsed.startup_wm_class,
+        desktop_file: Some(target_desktop_path.display().to_string().into()),
+        managed: false,
+        can_rename: true,
+    };
+    Ok((info, invalidated_icons))
+}
+
+fn find_desktop_file(id: &str, locale: Option<&str>) -> Option<PathBuf> {
+    for data_dir in paths::data_dirs() {
+        let direct = data_dir.join("applications").join(format!("{id}.desktop"));
+        if direct.is_file() {
+            return Some(direct);
+        }
+    }
+    desktop::scan(locale, true)
+        .into_iter()
+        .find(|entry| entry.id.as_ref() == id)
+        .map(|entry| entry.path)
 }
 
 fn cached_icon(state: &AppState, name: &str) -> Option<Box<str>> {
@@ -176,4 +650,232 @@ pub fn locations() -> Vec<(Box<str>, Box<str>)> {
             paths::hicolor_dir().display().to_string().into(),
         ),
     ]
+}
+
+#[cfg(test)]
+mod tests {
+    use api_types::{
+        InstallOptions,
+        InstallRequest,
+        InstallSource,
+    };
+
+    use super::*;
+
+    fn make_godot_archive(root: &Path) -> PathBuf {
+        use std::os::unix::fs::PermissionsExt as _;
+
+        let bundle = root.join("bundle");
+        std::fs::create_dir_all(&bundle).unwrap();
+        let exe = bundle.join("Godot_v4.4.1-stable_linux.x86_64");
+        std::fs::write(&exe, b"\x7fELF\x02\x01\x01\x00godot").unwrap();
+        std::fs::set_permissions(&exe, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+        let archive_path = root.join("Godot_v4.4.1-stable_linux.x86_64.tar.gz");
+        {
+            let file = std::fs::File::create(&archive_path).unwrap();
+            let encoder = flate2::write::GzEncoder::new(file, flate2::Compression::default());
+            let mut builder = tar::Builder::new(encoder);
+            builder.append_dir_all("Godot", &bundle).unwrap();
+            builder.into_inner().unwrap().finish().unwrap();
+        }
+        archive_path
+    }
+
+    #[test]
+    fn renames_managed_desktop_file_and_updates_properties() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path();
+        let home = root.join("home");
+        let data = home.join(".local/share");
+        let config = home.join(".config");
+        let cache = home.join(".cache");
+        std::fs::create_dir_all(&data).unwrap();
+        let archive = make_godot_archive(root);
+        let install_root = home.join(".local/opt");
+
+        let home_s = home.to_str().unwrap().to_owned();
+        let data_s = data.to_str().unwrap().to_owned();
+        let config_s = config.to_str().unwrap().to_owned();
+        let cache_s = cache.to_str().unwrap().to_owned();
+
+        temp_env::with_vars(
+            [
+                ("HOME", Some(home_s.as_str())),
+                ("XDG_DATA_HOME", Some(data_s.as_str())),
+                ("XDG_CONFIG_HOME", Some(config_s.as_str())),
+                ("XDG_CACHE_HOME", Some(cache_s.as_str())),
+            ],
+            || {
+                let installed = install::install(
+                    &install_root,
+                    None,
+                    InstallRequest {
+                        source: InstallSource::File(archive.display().to_string().into()),
+                        options: InstallOptions::default(),
+                    },
+                )
+                .unwrap();
+                let old_id = installed.id.clone();
+                assert_ne!(old_id.as_ref(), "godot");
+
+                let old_desktop = data.join("applications").join(format!("{old_id}.desktop"));
+                let old_bin = home.join(".local/bin").join(old_id.as_ref());
+                assert!(old_desktop.is_file());
+                assert!(old_bin.is_symlink());
+
+                let (updated, _) = update_in_root(
+                    &install_root,
+                    None,
+                    UpdateAppRequest {
+                        id: old_id.clone(),
+                        desktop_id: Some("godot.desktop".into()),
+                        name: Some("Godot Engine".into()),
+                        version: Some("4.4.1".into()),
+                        generic_name: Some("Game Engine".into()),
+                        comment: Some("Cross-platform game engine".into()),
+                        categories: Some(vec!["Development".into(), "IDE".into()]),
+                        mime_types: Some(vec!["application/x-godot-project".into()]),
+                        terminal: Some(false),
+                        startup_wm_class: Some("Godot".into()),
+                        ..Default::default()
+                    },
+                )
+                .unwrap();
+
+                assert_eq!(updated.id.as_ref(), "godot");
+                assert_eq!(updated.name.as_ref(), "Godot Engine");
+                assert_eq!(updated.generic_name.as_deref(), Some("Game Engine"));
+                assert_eq!(
+                    updated.comment.as_deref(),
+                    Some("Cross-platform game engine")
+                );
+                assert_eq!(updated.version.as_deref(), Some("4.4.1"));
+                assert_eq!(updated.startup_wm_class.as_deref(), Some("Godot"));
+                assert!(updated.managed);
+                assert!(updated.can_rename);
+
+                assert!(!old_desktop.exists());
+                assert!(!old_bin.exists());
+                assert!(!install_root.join(old_id.as_ref()).exists());
+
+                let manifest = registry::find(&install_root, "godot").unwrap();
+                assert!(manifest.payload_dir.is_dir());
+                assert!(manifest.executable.is_file());
+                assert!(manifest.bin_link.is_symlink());
+                assert!(manifest.desktop_file.is_file());
+                assert_eq!(
+                    manifest.desktop_file,
+                    data.join("applications/godot.desktop")
+                );
+
+                let desktop_text = std::fs::read_to_string(&manifest.desktop_file).unwrap();
+                assert!(desktop_text.contains("Name=Godot Engine"));
+                assert!(desktop_text.contains("GenericName=Game Engine"));
+                assert!(desktop_text.contains("Categories=Development;IDE;"));
+                assert!(desktop_text.contains(&manifest.bin_link.display().to_string()));
+
+                registry::remove(&manifest, &install_root).unwrap();
+                assert!(!manifest.payload_dir.exists());
+                assert!(!manifest.desktop_file.exists());
+                assert!(!manifest.bin_link.exists());
+            },
+        );
+    }
+
+    #[test]
+    fn renames_unmanaged_user_desktop_file() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path();
+        let home = root.join("home");
+        let data = home.join(".local/share");
+        let apps_dir = data.join("applications");
+        std::fs::create_dir_all(&apps_dir).unwrap();
+        let install_root = home.join(".local/opt");
+
+        let old_desktop = apps_dir.join("messy-name-123.desktop");
+        std::fs::write(
+            &old_desktop,
+            "[Desktop Entry]\nType=Application\nName=Messy\nExec=/usr/bin/true\n",
+        )
+        .unwrap();
+
+        let home_s = home.to_str().unwrap().to_owned();
+        let data_s = data.to_str().unwrap().to_owned();
+
+        temp_env::with_vars(
+            [
+                ("HOME", Some(home_s.as_str())),
+                ("XDG_DATA_HOME", Some(data_s.as_str())),
+            ],
+            || {
+                let (updated, _) = update_in_root(
+                    &install_root,
+                    None,
+                    UpdateAppRequest {
+                        id: "messy-name-123".into(),
+                        desktop_id: Some("clean-app".into()),
+                        name: Some("Clean App".into()),
+                        categories: Some(vec!["Utility".into()]),
+                        ..Default::default()
+                    },
+                )
+                .unwrap();
+
+                assert_eq!(updated.id.as_ref(), "clean-app");
+                assert_eq!(updated.name.as_ref(), "Clean App");
+                assert!(!updated.managed);
+                assert!(!old_desktop.exists());
+                assert!(apps_dir.join("clean-app.desktop").is_file());
+            },
+        );
+    }
+
+    #[test]
+    fn rejects_rename_collision_without_mutating_existing_app() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path();
+        let home = root.join("home");
+        let data = home.join(".local/share");
+        let apps_dir = data.join("applications");
+        std::fs::create_dir_all(&apps_dir).unwrap();
+        let install_root = home.join(".local/opt");
+
+        let first = apps_dir.join("first.desktop");
+        let second = apps_dir.join("second.desktop");
+        std::fs::write(
+            &first,
+            "[Desktop Entry]\nType=Application\nName=First\nExec=/usr/bin/true\n",
+        )
+        .unwrap();
+        std::fs::write(
+            &second,
+            "[Desktop Entry]\nType=Application\nName=Second\nExec=/usr/bin/true\n",
+        )
+        .unwrap();
+
+        let home_s = home.to_str().unwrap().to_owned();
+        let data_s = data.to_str().unwrap().to_owned();
+
+        temp_env::with_vars(
+            [
+                ("HOME", Some(home_s.as_str())),
+                ("XDG_DATA_HOME", Some(data_s.as_str())),
+            ],
+            || {
+                let err = update_in_root(
+                    &install_root,
+                    None,
+                    UpdateAppRequest {
+                        id: "first".into(),
+                        desktop_id: Some("second".into()),
+                        ..Default::default()
+                    },
+                );
+                assert!(err.is_err());
+                assert!(first.is_file());
+                assert!(second.is_file());
+            },
+        );
+    }
 }
