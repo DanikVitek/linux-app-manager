@@ -326,6 +326,7 @@ pub fn install(
             version,
             executable: Some(bin_link_str.clone()),
             mime_types,
+            default_mime_types: IndexSet::new(),
             terminal,
             startup_wm_class,
             desktop_file: Some(desktop_file.display().to_string().into()),

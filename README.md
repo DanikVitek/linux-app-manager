@@ -18,8 +18,8 @@ frontend is [Leptos](https://leptos.dev) compiled to WebAssembly and bundled by
   actions point at the installed copy.
 - Installs icons into the hicolor icon theme and registers the application with
   the desktop database.
-- Preserves MIME types and URI schemes, and can register an application as the
-  default handler with `xdg-mime`.
+- Preserves MIME types and URI schemes, and registers default handlers directly
+  in `mimeapps.list` per the Freedesktop MIME Applications Associations spec.
 - Downloads bundles from a URL after verifying a user-supplied SHA-256 checksum.
 - Shows installed system packages read-only (no install or removal).
 - Translatable UI with English (`en-US`) and Ukrainian (`uk-UA`) catalogs.

@@ -3,6 +3,7 @@
 pub mod categories;
 pub mod entry;
 pub mod icons;
+pub mod mimeapps;
 
 use hashbrown::HashSet;
 use walkdir::WalkDir;

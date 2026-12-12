@@ -237,6 +237,9 @@ pub struct AppInfo {
     /// MIME types and URI schemes handled by the application.
     #[serde(default)]
     pub mime_types: IndexSet<Box<str>>,
+    /// Subset of `mime_types` for which this application is the current default handler.
+    #[serde(default)]
+    pub default_mime_types: IndexSet<Box<str>>,
     #[serde(default)]
     pub terminal: bool,
     pub startup_wm_class: Option<Box<str>>,

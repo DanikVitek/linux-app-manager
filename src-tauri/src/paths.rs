@@ -23,6 +23,20 @@ fn data_home() -> PathBuf {
         .unwrap_or_else(|| PathBuf::from("/tmp"))
 }
 
+/// User XDG config home (`~/.config` or `$XDG_CONFIG_HOME`).
+pub fn config_home() -> PathBuf {
+    base()
+        .get_config_home()
+        .unwrap_or_else(|| PathBuf::from("/tmp"))
+}
+
+/// Every XDG config directory, user directory first.
+pub fn config_dirs() -> Vec<PathBuf> {
+    let mut dirs = base().get_config_dirs();
+    dirs.insert(0, config_home());
+    dirs
+}
+
 /// Every XDG data directory, user directory first.
 pub fn data_dirs() -> Vec<PathBuf> {
     let mut dirs = base().get_data_dirs();

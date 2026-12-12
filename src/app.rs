@@ -54,6 +54,7 @@ pub fn App() -> impl IntoView {
     let install_open = RwSignal::new(false);
     let edit_target = RwSignal::new(Option::<AppInfo>::None);
     let busy_app = RwSignal::new(Option::<Box<str>>::None);
+    let setting_mime = RwSignal::new(Option::<(Box<str>, Box<str>)>::None);
     let error = RwSignal::new(Option::<String>::None);
 
     let reload_apps = Callback::new(move |()| {
@@ -130,6 +131,31 @@ pub fn App() -> impl IntoView {
                 Err(message) => error.set(Some(message)),
             }
             busy_app.set(None);
+        });
+    });
+
+    let on_set_default = Callback::new(move |(id, mime): (Box<str>, Box<str>)| {
+        if setting_mime.get_untracked().is_some() {
+            return;
+        }
+        setting_mime.set(Some((id.clone(), mime.clone())));
+        spawn_local(async move {
+            match api::set_default_handler(&id, &mime).await {
+                Ok(()) => {
+                    apps.update(|list| {
+                        for app in list.iter_mut() {
+                            if app.id == id {
+                                app.default_mime_types.insert(mime.clone());
+                            } else {
+                                app.default_mime_types.shift_remove(mime.as_ref());
+                            }
+                        }
+                    });
+                    reload_apps.run(());
+                }
+                Err(message) => error.set(Some(message)),
+            }
+            setting_mime.set(None);
         });
     });
 
@@ -433,9 +459,10 @@ pub fn App() -> impl IntoView {
                                     locale=locale.read_only()
                                     selected_id=selected_id
                                     busy_app=busy_app.read_only()
+                                    setting_mime=setting_mime.read_only()
                                     on_uninstall=on_uninstall
                                     on_rename_binary=on_rename_binary
-                                    set_error=error.write_only()
+                                    on_set_default=on_set_default
                                     edit_target=edit_target
                                 />
                             }
@@ -526,9 +553,10 @@ fn DetailsPanel(
     locale: ReadSignal<Locale>,
     selected_id: RwSignal<Option<Box<str>>>,
     busy_app: ReadSignal<Option<Box<str>>>,
+    setting_mime: ReadSignal<Option<(Box<str>, Box<str>)>>,
     on_uninstall: Callback<Box<str>>,
     on_rename_binary: Callback<Box<str>>,
-    set_error: WriteSignal<Option<String>>,
+    on_set_default: Callback<(Box<str>, Box<str>)>,
     edit_target: RwSignal<Option<AppInfo>>,
 ) -> impl IntoView {
     let app_for_edit = app.clone();
@@ -553,6 +581,7 @@ fn DetailsPanel(
             .join(", ")
     };
     let mime_types = app.mime_types.clone();
+    let default_mime_types = app.default_mime_types.clone();
     let managed = app.managed;
     let mismatched_bin = managed
         .then(|| {
@@ -572,8 +601,6 @@ fn DetailsPanel(
     });
     let uninstall_id = id.clone();
     let rename_bin_id = id.clone();
-    let setting_mime = RwSignal::new(Option::<Box<str>>::None);
-    let default_set_mime = RwSignal::new(Option::<Box<str>>::None);
 
     view! {
         <aside class="details">
@@ -611,49 +638,43 @@ fn DetailsPanel(
                     mime_types
                         .into_iter()
                         .map(|mime| {
+                            let is_default = default_mime_types.contains(mime.as_ref());
                             let handler_id = id.clone();
                             let handler_mime = mime.clone();
+                            let busy_id = id.clone();
                             let busy_mime = mime.clone();
-                            let done_mime = mime.clone();
                             view! {
                                 <div class="mime-row">
                                     <span class="mono">{mime.to_string()}</span>
-                                    <button
-                                        disabled=move || {
-                                            setting_mime
-                                                .get()
-                                                .as_deref()
-                                                .is_some_and(|cur| cur == busy_mime.as_ref())
+                                    {if is_default {
+                                        view! {
+                                            <span class="badge">
+                                                {move || t(locale.get(), "details.isDefault")}
+                                            </span>
                                         }
-                                        on:click=move |_| {
-                                            let id = handler_id.clone();
-                                            let mime = handler_mime.clone();
-                                            setting_mime.set(Some(mime.clone()));
-                                            spawn_local(async move {
-                                                match api::set_default_handler(&id, &mime).await {
-                                                    Ok(()) => {
-                                                        default_set_mime.set(Some(mime));
-                                                    }
-                                                    Err(message) => {
-                                                        set_error.set(Some(message));
-                                                    }
+                                            .into_any()
+                                    } else {
+                                        view! {
+                                            <button
+                                                disabled=move || {
+                                                    setting_mime
+                                                        .get()
+                                                        .as_ref()
+                                                        .is_some_and(|(active_id, active_mime)| {
+                                                            active_id.as_ref() == busy_id.as_ref()
+                                                                && active_mime.as_ref() == busy_mime.as_ref()
+                                                        })
                                                 }
-                                                setting_mime.set(None);
-                                            });
+                                                on:click=move |_| {
+                                                    on_set_default
+                                                        .run((handler_id.clone(), handler_mime.clone()));
+                                                }
+                                            >
+                                                {move || t(locale.get(), "details.setDefault")}
+                                            </button>
                                         }
-                                    >
-                                        {move || {
-                                            if default_set_mime
-                                                .get()
-                                                .as_deref()
-                                                .is_some_and(|cur| cur == done_mime.as_ref())
-                                            {
-                                                t(locale.get(), "details.defaultSet")
-                                            } else {
-                                                t(locale.get(), "details.setDefault")
-                                            }
-                                        }}
-                                    </button>
+                                            .into_any()
+                                    }}
                                 </div>
                             }
                         })

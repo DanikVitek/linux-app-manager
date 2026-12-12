@@ -68,6 +68,12 @@ pub fn list(app: &AppHandle) -> Result<Vec<AppInfo>, Error> {
         .collect();
 
     let entries = desktop::scan(locale.as_deref(), settings.show_hidden);
+    let installed_ids: HashSet<Box<str>> = entries
+        .iter()
+        .map(|entry| entry.id.clone())
+        .chain(manifests.iter().map(|manifest| manifest.id.clone()))
+        .collect();
+    let mime_defaults = desktop::mimeapps::MimeDefaults::load();
     let mut seen: HashSet<Box<str>> = HashSet::new();
     let mut apps: Vec<AppInfo> = Vec::with_capacity(entries.len() + manifests.len());
 
@@ -94,6 +100,10 @@ pub fn list(app: &AppHandle) -> Result<Vec<AppInfo>, Error> {
             .as_deref()
             .and_then(|name| cached_icon(&state, name));
         let can_rename = manifest.is_some() || entry.path.starts_with(&applications_dir);
+        let default_mime_types =
+            mime_defaults.default_mimes_for(&entry.id, &entry.mime_types, |id| {
+                installed_ids.contains(id)
+            });
         apps.push(AppInfo {
             id: entry.id,
             name: entry.name,
@@ -107,6 +117,7 @@ pub fn list(app: &AppHandle) -> Result<Vec<AppInfo>, Error> {
             version,
             executable: entry.exec.as_deref().and_then(entry::exec_program),
             mime_types: entry.mime_types,
+            default_mime_types,
             terminal: entry.terminal,
             startup_wm_class: entry.startup_wm_class,
             desktop_file: Some(entry.path.display().to_string().into()),
@@ -126,6 +137,10 @@ pub fn list(app: &AppHandle) -> Result<Vec<AppInfo>, Error> {
             .icon_files
             .first()
             .and_then(|path| icons::data_url(path).map(|s| s.into()));
+        let default_mime_types =
+            mime_defaults.default_mimes_for(&manifest.id, &manifest.mime_types, |id| {
+                installed_ids.contains(id)
+            });
         apps.push(AppInfo {
             id: manifest.id.clone(),
             name: manifest.name.clone(),
@@ -142,6 +157,7 @@ pub fn list(app: &AppHandle) -> Result<Vec<AppInfo>, Error> {
             version: manifest.version.clone(),
             executable: Some(manifest.executable.display().to_string().into()),
             mime_types: manifest.mime_types.clone(),
+            default_mime_types,
             terminal: false,
             startup_wm_class: None,
             desktop_file: Some(manifest.desktop_file.display().to_string().into()),
@@ -576,6 +592,7 @@ pub(crate) fn update_in_root(
             .as_deref()
             .and_then(|name| icons::resolve_icon(name).and_then(|p| icons::data_url(&p)))
             .map(Into::into);
+        let default_mime_types = default_mimes_for_single(&parsed.id, &parsed.mime_types);
         let info = AppInfo {
             id: parsed.id,
             name: parsed.name,
@@ -592,6 +609,7 @@ pub(crate) fn update_in_root(
             version: m.version.or(parsed.version),
             executable: parsed.exec.as_deref().and_then(entry::exec_program),
             mime_types: parsed.mime_types,
+            default_mime_types,
             terminal: parsed.terminal,
             startup_wm_class: parsed.startup_wm_class,
             desktop_file: Some(target_desktop_path.display().to_string().into()),
@@ -624,6 +642,7 @@ pub(crate) fn update_in_root(
     } else {
         AppSource::DesktopEntry
     };
+    let default_mime_types = default_mimes_for_single(&parsed.id, &parsed.mime_types);
     let info = AppInfo {
         id: parsed.id,
         name: parsed.name,
@@ -637,6 +656,7 @@ pub(crate) fn update_in_root(
         version: parsed.version,
         executable: parsed.exec.as_deref().and_then(entry::exec_program),
         mime_types: parsed.mime_types,
+        default_mime_types,
         terminal: parsed.terminal,
         startup_wm_class: parsed.startup_wm_class,
         desktop_file: Some(target_desktop_path.display().to_string().into()),
@@ -685,18 +705,34 @@ pub fn uninstall(app: &AppHandle, id: &str) -> Result<(), Error> {
 
 /// Register an application as the default handler for a MIME type or URI scheme.
 pub fn set_default_handler(id: &str, mime: &str) -> Result<(), Error> {
-    if mime.trim().is_empty() {
-        return Err(Error::msg("MIME type must not be empty"));
+    desktop::mimeapps::set_default(id, mime)
+}
+
+fn default_mimes_for_single(app_id: &str, mime_types: &IndexSet<Box<str>>) -> IndexSet<Box<str>> {
+    if mime_types.is_empty() {
+        return IndexSet::new();
     }
-    let status = std::process::Command::new("xdg-mime")
-        .args(["default", &format!("{id}.desktop"), mime])
-        .status()
-        .map_err(|error| Error::Other(format!("failed to run xdg-mime: {error}")))?;
-    if status.success() {
-        Ok(())
-    } else {
-        Err(Error::Other(format!("xdg-mime exited with {status}")))
+    let data_dirs = paths::data_dirs();
+    desktop::mimeapps::MimeDefaults::load().default_mimes_for(app_id, mime_types, |id| {
+        id == app_id || desktop_id_exists_in(&data_dirs, id)
+    })
+}
+
+fn desktop_id_exists_in(data_dirs: &[PathBuf], id: &str) -> bool {
+    let direct = format!("{id}.desktop");
+    for data_dir in data_dirs {
+        let apps = data_dir.join("applications");
+        if apps.join(&direct).is_file() {
+            return true;
+        }
+        // Subdirectory desktop IDs use `-` as path separator (e.g. `kde-kate` -> `kde/kate.desktop`).
+        if let Some((prefix, rest)) = id.split_once('-')
+            && apps.join(prefix).join(format!("{rest}.desktop")).is_file()
+        {
+            return true;
+        }
     }
+    false
 }
 
 /// The system locale, e.g. `uk-UA`.
