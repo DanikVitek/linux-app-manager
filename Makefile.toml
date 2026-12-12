@@ -1,0 +1,207 @@
+[config]
+default_to_workspace = false
+skip_core_tasks = true
+
+# ==============================================================================
+# Formatting
+# ==============================================================================
+
+[tasks.fmt-rust]
+category = "Formatting"
+description = "Format all Rust crates in the workspace using nightly rustfmt."
+toolchain = "nightly"
+install_crate = false
+command = "cargo"
+args = ["fmt", "--all"]
+
+[tasks.fmt-leptos]
+category = "Formatting"
+description = "Format Leptos view! macros in the frontend crate."
+command = "leptosfmt"
+args = ["src"]
+
+[tasks.fmt]
+category = "Formatting"
+description = "Format the entire workspace (nightly rustfmt + leptosfmt)."
+dependencies = ["fmt-rust", "fmt-leptos"]
+
+[tasks.format]
+category = "Formatting"
+description = "Alias for fmt."
+alias = "fmt"
+
+[tasks.fmt-rust-check]
+category = "Formatting"
+description = "Check Rust formatting across the workspace with nightly rustfmt."
+toolchain = "nightly"
+install_crate = false
+command = "cargo"
+args = ["fmt", "--all", "--", "--check"]
+
+[tasks.fmt-leptos-check]
+category = "Formatting"
+description = "Check Leptos view! macro formatting in the frontend crate."
+command = "leptosfmt"
+args = ["--check", "src"]
+
+[tasks.fmt-check]
+category = "Formatting"
+description = "Verify formatting without modifying files (nightly rustfmt + leptosfmt)."
+dependencies = ["fmt-rust-check", "fmt-leptos-check"]
+
+# ==============================================================================
+# Linting & Testing
+# ==============================================================================
+
+[tasks.clippy-native]
+category = "Linting & Testing"
+description = "Run clippy on all native workspace targets with warnings denied."
+command = "cargo"
+args = ["clippy", "--workspace", "--all-targets", "--", "-D", "warnings"]
+
+[tasks.clippy-wasm]
+category = "Linting & Testing"
+description = "Run clippy on the wasm32 frontend package with warnings denied."
+command = "cargo"
+args = [
+  "clippy",
+  "--target",
+  "wasm32-unknown-unknown",
+  "--package",
+  "linux-app-manager-ui",
+  "--",
+  "-D",
+  "warnings",
+]
+
+[tasks.clippy]
+category = "Linting & Testing"
+description = "Run clippy for both native workspace and wasm32 frontend targets."
+dependencies = ["clippy-native", "clippy-wasm"]
+
+[tasks.test]
+category = "Linting & Testing"
+description = "Run all unit and property tests across the workspace."
+command = "cargo"
+args = ["test", "--workspace", "${@}"]
+
+[tasks.test-backend]
+category = "Linting & Testing"
+description = "Run tests for the Tauri backend crate (linux-app-manager)."
+command = "cargo"
+args = ["test", "-p", "linux-app-manager", "${@}"]
+
+[tasks.test-api]
+category = "Linting & Testing"
+description = "Run tests for the shared IPC types crate (api-types)."
+command = "cargo"
+args = ["test", "-p", "api-types", "${@}"]
+
+[tasks.test-ui]
+category = "Linting & Testing"
+description = "Run tests for the Leptos UI crate (linux-app-manager-ui)."
+command = "cargo"
+args = ["test", "-p", "linux-app-manager-ui", "${@}"]
+
+[tasks.validate-desktop]
+category = "Linting & Testing"
+description = "Validate the rendered Freedesktop .desktop template with desktop-file-validate."
+script = '''
+set -eu
+tmp=$(mktemp --suffix=.desktop)
+trap 'rm -f "$tmp"' EXIT
+sed \
+  -e 's/{{name}}/Linux App Manager/g' \
+  -e 's/{{#if comment}}Comment={{comment}}{{\/if}}/Comment=Universal application manager for Linux/g' \
+  -e 's/{{exec}}/linux-app-manager/g' \
+  -e 's/{{icon}}/linux-app-manager/g' \
+  src-tauri/linux/linux-app-manager.desktop > "$tmp"
+desktop-file-validate "$tmp"
+'''
+
+# ==============================================================================
+# Frontend (Trunk / WebAssembly)
+# ==============================================================================
+
+[tasks.ui-build]
+category = "Frontend"
+description = "Build the Leptos WebAssembly frontend in debug mode via Trunk."
+command = "trunk"
+args = ["build"]
+
+[tasks.ui-build-release]
+category = "Frontend"
+description = "Build the size-optimized release WebAssembly frontend via Trunk."
+command = "trunk"
+args = ["build", "--release", "--cargo-profile", "wasm-release"]
+
+[tasks.ui-dev]
+category = "Frontend"
+description = "Serve the Leptos WebAssembly frontend in dev mode via Trunk."
+env = { RUSTFLAGS = "--cfg erase_components" }
+command = "trunk"
+args = ["serve"]
+
+# ==============================================================================
+# Development & Linux Bundling (Tauri)
+# ==============================================================================
+
+[tasks.dev]
+category = "Tauri & Bundling"
+description = "Run the Tauri desktop app in development mode."
+command = "cargo"
+args = ["tauri", "dev", "${@}"]
+
+[tasks.bundle]
+category = "Tauri & Bundling"
+description = "Build all configured Linux Tauri bundles (deb, rpm, appimage)."
+command = "cargo"
+args = ["tauri", "build", "${@}"]
+
+[tasks.bundle-deb]
+category = "Tauri & Bundling"
+description = "Build the Debian (.deb) package."
+command = "cargo"
+args = ["tauri", "build", "-b", "deb", "${@}"]
+
+[tasks.bundle-rpm]
+category = "Tauri & Bundling"
+description = "Build the RPM (.rpm) package."
+command = "cargo"
+args = ["tauri", "build", "-b", "rpm", "${@}"]
+
+[tasks.bundle-appimage]
+category = "Tauri & Bundling"
+description = "Build the AppImage bundle."
+command = "cargo"
+args = ["tauri", "build", "-b", "appimage", "${@}"]
+
+[tasks.icons]
+category = "Tauri & Bundling"
+description = "Regenerate Linux raster icons from src-tauri/icons/icon.png and clean non-Linux assets."
+script = '''
+set -eu
+cargo tauri icon src-tauri/icons/icon.png
+rm -rf \
+  src-tauri/icons/icon.icns \
+  src-tauri/icons/icon.ico \
+  src-tauri/icons/Square*.png \
+  src-tauri/icons/StoreLogo.png \
+  src-tauri/icons/ios \
+  src-tauri/icons/android
+echo "Regenerated Linux raster icons. Re-export 32x32.png and 64x64.png from assets/icon-small.vectorcraft if needed."
+'''
+
+# ==============================================================================
+# Composite Verification Flows
+# ==============================================================================
+
+[tasks.check]
+category = "Workflows"
+description = "Standard pre-commit verification (tests, native + wasm clippy, debug Trunk build)."
+dependencies = ["test", "clippy", "ui-build"]
+
+[tasks.ci]
+category = "Workflows"
+description = "Full verification (format check, tests, clippy, release WASM build, desktop validation)."
+dependencies = ["fmt-check", "test", "clippy", "ui-build-release", "validate-desktop"]

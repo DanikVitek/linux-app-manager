@@ -77,29 +77,36 @@ Desktop application for managing Linux applications (AppImages, archive bundles,
 ## Icons & Linux Bundling
 
 - **App icon workflow** (via **VectorCraft** MCP):
-  - Keep the canonical editable vector source in `assets/icon.vectorcraft` (512×512 artboard with transparent background; verify at 512px, 64px, and 32px via `render_preview`).
-  - Export scalable `src-tauri/icons/icon.svg` and a 1024×1024 RGBA PNG with `background: "transparent"`, then run `cargo tauri icon src-tauri/icons/icon.png` to regenerate the Linux raster icon set (`32x32.png`, `64x64.png`, `128x128.png`, `128x128@2x.png`, `icon.png`).
-  - Remove non-Linux generated outputs (`icon.icns`, `icon.ico`, `Square*Logo.png`, `StoreLogo.png`, `ios/`, `android/`) so `src-tauri/icons/` contains only Linux hicolor assets.
+  - Keep the canonical editable vector sources in `assets/icon.vectorcraft` (detailed 4-book design for 128px+ and `icon.svg`) and `assets/icon-small.vectorcraft` (simplified 2-book optical-size design for `32x32.png`, `64x64.png`, and `icon-small.svg`), both on 512×512 transparent artboards; verify via `render_preview`.
+  - Export scalable `src-tauri/icons/icon.svg` and a 1024×1024 RGBA PNG with `background: "transparent"`, run `cargo make icons` (wraps `cargo tauri icon` and strips non-Linux outputs `icon.icns`, `icon.ico`, `Square*Logo.png`, `StoreLogo.png`, `ios/`, `android/`), and re-export `32x32.png` / `64x64.png` from `assets/icon-small.vectorcraft`.
 - **Linux Tauri bundles** (`src-tauri/tauri.conf.json`):
   - Configured targets: `["deb", "rpm", "appimage"]`.
-  - All three bundles install the hicolor PNG sizes plus `icon.svg` under `/usr/share/icons/hicolor/scalable/apps/linux-app-manager.svg` and use the bilingual (`en-US`/`uk-UA`) Freedesktop template `src-tauri/linux/linux-app-manager.desktop` (`StartupWMClass=linux-app-manager`).
-  - When modifying icons, desktop metadata, or bundling config, verify with `cargo tauri build` and `desktop-file-validate`.
+  - All three bundles install the hicolor PNG sizes plus `icon.svg` under `/usr/share/icons/hicolor/scalable/apps/linux-app-manager.svg`, install the KDE KIO Service Menu `src-tauri/linux/linux-app-manager-install.desktop` under `/usr/share/kio/servicemenus/linux-app-manager-install.desktop`, and use the bilingual (`en-US`/`uk-UA`) Freedesktop template `src-tauri/linux/linux-app-manager.desktop` (`StartupWMClass=linux-app-manager`).
+  - When modifying icons, desktop metadata, or bundling config, verify with `cargo make validate-desktop` and `cargo make bundle` (or `bundle-deb` / `bundle-rpm` / `bundle-appimage`).
 
 ## Formatting, Verification & VCS Workflow
 
+Workflow tasks are orchestrated via **`cargo-make`** in `Makefile.toml`:
+
 - **Formatting** (`.rustfmt.toml` requires nightly):
   ```bash
-  rustfmt +nightly <touched-rs-files>
-  leptosfmt <touched-leptos-rs-files>
+  cargo make fmt            # workspace-wide: nightly rustfmt + leptosfmt
+  cargo make fmt-check      # check-only (CI)
+  ```
+  For individual files: `rustfmt +nightly <files>` and `leptosfmt <files>`.
+- **Development & Bundling**:
+  ```bash
+  cargo make dev            # run Tauri dev app
+  cargo make ui-dev         # serve Trunk frontend only
+  cargo make bundle         # build deb, rpm, and appimage (or bundle-deb / bundle-rpm / bundle-appimage)
   ```
 - **Verification before committing**:
   ```bash
-  cargo test --workspace
-  cargo clippy --workspace --all-targets -- -D warnings
-  cargo clippy --target wasm32-unknown-unknown --package linux-app-manager-ui -- -D warnings
-  trunk build
+  cargo make check          # test + clippy (native & wasm32) + debug trunk build
+  cargo make ci             # fmt-check + test + clippy + release wasm build + validate-desktop
   ```
-  Run `trunk build --release --cargo-profile wasm-release` as well when changing release profiles, `index.html`, or WASM dependencies.
+  Individual targets: `cargo make test` (or `test-backend`, `test-api`, `test-ui`), `cargo make clippy` (`clippy-native`, `clippy-wasm`), `cargo make ui-build`, `cargo make ui-build-release`, `cargo make validate-desktop`.
+  Run `cargo make ui-build-release` (or `cargo make ci`) whenever changing release profiles, `index.html`, or WASM dependencies.
 - **Jujutsu (`.jj/`)**:
   - Use scope-prefixed commit messages (`<scope>: <imperative description>`), not Conventional Commits (`feat:`, `fix:`).
   - Always pass `-m` (never run interactive `jj` commands).
