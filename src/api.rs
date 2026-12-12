@@ -4,6 +4,7 @@ use api_types::{
     AppInfo,
     InstallPreview,
     InstallRequest,
+    PickedIcon,
     Settings,
     SystemPackage,
 };
@@ -125,7 +126,7 @@ pub async fn pick_bundle_file() -> Result<Option<String>, String> {
 }
 
 /// Open the native file picker for an icon image.
-pub async fn pick_icon_file() -> Result<Option<String>, String> {
+pub async fn pick_icon_file() -> Result<Option<PickedIcon>, String> {
     call("pick_icon_file", to_args(&Empty {})?).await
 }
 
