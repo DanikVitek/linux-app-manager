@@ -305,7 +305,7 @@ pub fn App() -> impl IntoView {
         <div class="shell">
             <aside class="sidebar">
                 <div class="brand">
-                    <span class="brand-mark">"LAM"</span>
+                    <img class="brand-logo" src="icon.svg" alt="" width="40" height="40" />
                     <div>
                         <h1>{move || t(locale.get(), "app.title")}</h1>
                         <p>{move || t(locale.get(), "app.subtitle")}</p>

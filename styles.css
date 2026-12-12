@@ -135,17 +135,12 @@ select:focus {
   gap: 0.7rem;
 }
 
-.brand-mark {
-  display: grid;
-  place-items: center;
+.brand-logo {
+  display: block;
   width: 40px;
   height: 40px;
-  border-radius: 11px;
-  background: var(--accent);
-  color: #fff;
-  font-size: 0.75rem;
-  font-weight: 800;
-  letter-spacing: 0.03em;
+  flex-shrink: 0;
+  object-fit: contain;
 }
 
 .brand h1 {
