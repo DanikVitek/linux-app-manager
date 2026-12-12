@@ -14,9 +14,9 @@
         },
         "rustfmt": {
           "overrideCommand": [
-            "leptosfmt",
-            "--stdin",
-            "--rustfmt",
+            "sh",
+            "-c",
+            "out=$(rustfmt +nightly) || exit $?; [ -z \"$out\" ] || printf '%s\\n' \"$out\" | leptosfmt --stdin"
           ]
         },
         "procMacro": {

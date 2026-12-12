@@ -1,9 +1,9 @@
 {
   "rust-analyzer.cargo.features": "all",
   "rust-analyzer.rustfmt.overrideCommand": [
-    "leptosfmt",
-    "--stdin",
-    "--rustfmt"
+    "sh",
+    "-c",
+    "out=$(rustfmt +nightly) || exit $?; [ -z \"$out\" ] || printf '%s\\n' \"$out\" | leptosfmt --stdin"
   ],
   "rust-analyzer.procMacro.ignored": {
     "leptos_macro": [
