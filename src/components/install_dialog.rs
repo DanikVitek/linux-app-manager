@@ -22,13 +22,15 @@ use crate::components::category_picker::{
     collect_known_categories,
 };
 use crate::components::mime_picker::MimeTypeEditor;
+use crate::format;
 use crate::i18n::{
     Locale,
     t,
 };
-use crate::{
-    api,
-    format,
+use crate::server_fns::{
+    self,
+    AppsResource,
+    error_message,
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -112,8 +114,7 @@ impl InstallForm {
 pub fn InstallDialog(
     open: RwSignal<bool>,
     locale: ReadSignal<Locale>,
-    apps: RwSignal<Vec<Arc<AppInfo>>>,
-    reload_apps: Callback<()>,
+    apps: AppsResource,
     #[prop(optional)] initial_source: Option<Box<str>>,
     #[prop(optional)] standalone: bool,
     #[prop(optional)] on_open_library: Option<Callback<()>>,
@@ -166,7 +167,7 @@ pub fn InstallDialog(
                 source: next_source.clone(),
                 options: InstallOptions::default(),
             };
-            match api::inspect_install(&request).await {
+            match server_fns::inspect_install(request).await {
                 Ok(found) => {
                     form.set(InstallForm::from_preview(&found));
                     preview.set(Some(found));
@@ -175,7 +176,7 @@ pub fn InstallDialog(
                 }
                 Err(error) => {
                     clear_inspection();
-                    local_error.set(Some(error));
+                    local_error.set(Some(error_message(&error)));
                 }
             }
             busy.set(false);
@@ -188,13 +189,13 @@ pub fn InstallDialog(
 
     let pick_file = move |_| {
         spawn_local(async move {
-            match api::pick_bundle_file().await {
+            match server_fns::pick_bundle_file().await {
                 Ok(Some(path)) => {
                     file_path.set(Some(path));
                     clear_inspection();
                 }
                 Ok(None) => {}
-                Err(error) => local_error.set(Some(error)),
+                Err(error) => local_error.set(Some(error_message(&error))),
             }
         });
     };
@@ -227,17 +228,19 @@ pub fn InstallDialog(
                 source: install_source,
                 options,
             };
-            match api::install_app(&request).await {
+            match server_fns::install_app(request).await {
                 Ok(installed) => {
-                    apps.update(|list| {
-                        if let Some(existing) = list.iter_mut().find(|a| a.id == installed.id) {
-                            *existing = Arc::clone(&installed);
-                        } else {
-                            list.push(Arc::clone(&installed));
+                    apps.update(|slot| {
+                        if let Some(Ok(list)) = slot {
+                            if let Some(existing) = list.iter_mut().find(|a| a.id == installed.id) {
+                                *existing = Arc::clone(&installed);
+                            } else {
+                                list.push(Arc::clone(&installed));
+                            }
+                            list.sort_by_key(|a| a.name.to_lowercase());
                         }
-                        list.sort_by_key(|a| a.name.to_lowercase());
                     });
-                    reload_apps.run(());
+                    apps.refetch();
                     if standalone {
                         installed_app.set(Some(installed));
                         local_error.set(None);
@@ -246,7 +249,7 @@ pub fn InstallDialog(
                         open.set(false);
                     }
                 }
-                Err(error) => local_error.set(Some(error)),
+                Err(error) => local_error.set(Some(error_message(&error))),
             }
             busy.set(false);
         });
@@ -254,8 +257,8 @@ pub fn InstallDialog(
 
     let close_window = move || {
         spawn_local(async move {
-            if let Err(error) = api::close_current_window().await {
-                local_error.set(Some(error));
+            if let Err(error) = server_fns::close_current_window().await {
+                local_error.set(Some(error_message(&error)));
             }
         });
     };
@@ -277,8 +280,13 @@ pub fn InstallDialog(
     };
 
     let managed_apps = Memo::new(move |_| {
-        apps.with(|apps| {
-            apps.iter()
+        apps.with(|state| {
+            let list = state
+                .as_ref()
+                .and_then(|res| res.as_ref().ok())
+                .map(Vec::as_slice)
+                .unwrap_or(&[]);
+            list.iter()
                 .filter(|app| app.managed)
                 .map(|app| (Arc::clone(&app.id), Arc::clone(&app.name)))
                 .collect::<Vec<_>>()
@@ -288,7 +296,14 @@ pub fn InstallDialog(
     let known_categories = Memo::new(move |_| {
         preview.with(|current| {
             let extra = current.as_deref().map(|p| &p.categories);
-            apps.with(|apps| collect_known_categories(apps, extra))
+            apps.with(|state| {
+                let list = state
+                    .as_ref()
+                    .and_then(|res| res.as_ref().ok())
+                    .map(Vec::as_slice)
+                    .unwrap_or(&[]);
+                collect_known_categories(list, extra)
+            })
         })
     });
 
@@ -799,14 +814,14 @@ fn PreviewForm(
                 <dd class="field-row">
                     <button on:click=move |_| {
                         spawn_local(async move {
-                            match api::pick_icon_file().await {
+                            match server_fns::pick_icon_file().await {
                                 Ok(Some(picked)) => {
                                     form.icon_path().set(String::from(picked.path));
                                     form.icon_preview().set(picked.preview);
                                     set_local_error.set(None);
                                 }
                                 Ok(None) => {}
-                                Err(error) => set_local_error.set(Some(error)),
+                                Err(error) => set_local_error.set(Some(error_message(&error))),
                             }
                         });
                     }>{move || t(locale.get(), "install.chooseIcon")}</button>

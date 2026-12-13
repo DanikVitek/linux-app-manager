@@ -23,10 +23,6 @@ use hashbrown::{
     HashMap,
     HashSet,
 };
-use tauri::{
-    AppHandle,
-    Manager as _,
-};
 
 use crate::desktop::entry::{
     DesktopEntry,
@@ -55,8 +51,7 @@ pub fn effective_locale(settings: &Settings) -> Option<Box<str>> {
 }
 
 /// All applications visible to the user: desktop entries plus managed installs.
-pub fn list(app: &AppHandle) -> Result<Vec<AppInfo>, Error> {
-    let state = app.state::<AppState>();
+pub fn list(state: &AppState) -> Result<Vec<AppInfo>, Error> {
     let settings = state.settings();
     let locale = effective_locale(&settings);
     let install_root = state.install_root()?;
@@ -102,7 +97,7 @@ pub fn list(app: &AppHandle) -> Result<Vec<AppInfo>, Error> {
         let icon = entry
             .icon
             .as_deref()
-            .and_then(|name| cached_icon(&state, name));
+            .and_then(|name| cached_icon(state, name));
         let can_rename = manifest.is_some() || entry.path.starts_with(&applications_dir);
         let default_mime_types =
             mime_defaults.default_mimes_for(&entry.id, &entry.mime_types, |id| {
@@ -176,8 +171,7 @@ pub fn list(app: &AppHandle) -> Result<Vec<AppInfo>, Error> {
 }
 
 /// Update properties (and optionally rename the `.desktop` file) of an installed application.
-pub fn update(app: &AppHandle, request: UpdateAppRequest) -> Result<AppInfo, Error> {
-    let state = app.state::<AppState>();
+pub fn update(state: &AppState, request: UpdateAppRequest) -> Result<AppInfo, Error> {
     let settings = state.settings();
     let locale = effective_locale(&settings);
     let install_root = state.install_root()?;
@@ -695,8 +689,7 @@ fn cached_icon(state: &AppState, name: &str) -> Option<Arc<str>> {
 }
 
 /// Remove a managed application.
-pub fn uninstall(app: &AppHandle, id: &str) -> Result<(), Error> {
-    let state = app.state::<AppState>();
+pub fn uninstall(state: &AppState, id: &str) -> Result<(), Error> {
     let install_root = state.install_root()?;
     let manifest = registry::find(&install_root, id).ok_or_else(|| {
         Error::NotFound(format!("no managed application with id {id}").into_boxed_str())

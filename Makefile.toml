@@ -69,6 +69,8 @@ args = [
   "wasm32-unknown-unknown",
   "--package",
   "linux-app-manager-ui",
+  "--features",
+  "csr",
   "--",
   "-D",
   "warnings",
@@ -87,9 +89,9 @@ args = ["test", "--workspace", "${@}"]
 
 [tasks.test-backend]
 category = "Linting & Testing"
-description = "Run tests for the Tauri backend crate (linux-app-manager)."
+description = "Run tests for the native backend crate (lam-backend) and Tauri host (linux-app-manager)."
 command = "cargo"
-args = ["test", "-p", "linux-app-manager", "${@}"]
+args = ["test", "-p", "lam-backend", "-p", "linux-app-manager", "${@}"]
 
 [tasks.test-api]
 category = "Linting & Testing"
@@ -101,7 +103,7 @@ args = ["test", "-p", "api-types", "${@}"]
 category = "Linting & Testing"
 description = "Run tests for the Leptos UI crate (linux-app-manager-ui)."
 command = "cargo"
-args = ["test", "-p", "linux-app-manager-ui", "${@}"]
+args = ["test", "-p", "linux-app-manager-ui", "--features", "ssr", "${@}"]
 
 [tasks.validate-desktop]
 category = "Linting & Testing"

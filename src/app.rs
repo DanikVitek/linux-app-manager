@@ -20,7 +20,6 @@ use api_types::{
 };
 use leptos::either::{
     Either,
-    EitherOf3,
     either,
 };
 use leptos::prelude::*;
@@ -31,14 +30,18 @@ use crate::components::edit_dialog::EditAppDialog;
 use crate::components::install_dialog::InstallDialog;
 use crate::components::settings_panel::SettingsPanel;
 use crate::components::system_packages::SystemPackages;
+use crate::format;
 use crate::i18n::{
     Locale,
     standard_category_label,
     t,
 };
-use crate::{
-    api,
-    format,
+use crate::server_fns::{
+    self,
+    AppsResource,
+    BootData,
+    LocationsResource,
+    error_message,
 };
 
 const SEARCH_DEBOUNCE_MS: f64 = 150.0;
@@ -71,14 +74,19 @@ fn row_fingerprint(app: &AppInfo) -> u64 {
     hasher.finish()
 }
 
+fn with_apps<R>(apps: AppsResource, f: impl FnOnce(&[Arc<AppInfo>]) -> R) -> R {
+    apps.with(|state| match state {
+        Some(Ok(list)) => f(list),
+        _ => f(&[]),
+    })
+}
+
 #[component]
 fn MainApp(
-    apps: RwSignal<Vec<Arc<AppInfo>>>,
+    apps: AppsResource,
     settings: RwSignal<Settings>,
     locale: RwSignal<Locale>,
-    locations: ReadSignal<Vec<(Arc<str>, Arc<str>)>>,
-    reload_apps: Callback<()>,
-    reload_locations: Callback<()>,
+    locations: LocationsResource,
     error: RwSignal<Option<String>>,
 ) -> impl IntoView {
     let query = RwSignal::new(String::new());
@@ -96,8 +104,8 @@ fn MainApp(
     let setting_mime = RwSignal::new(Option::<(Arc<str>, Arc<str>)>::None);
 
     let on_settings_saved = Callback::new(move |()| {
-        reload_apps.run(());
-        reload_locations.run(());
+        apps.refetch();
+        locations.refetch();
     });
 
     let on_uninstall = Callback::new(move |id: Arc<str>| {
@@ -106,15 +114,19 @@ fn MainApp(
         }
         busy_app.set(Some(Arc::clone(&id)));
         spawn_local(async move {
-            match api::uninstall_app(&id).await {
+            match server_fns::uninstall_app(Arc::clone(&id)).await {
                 Ok(()) => {
-                    apps.update(|list| list.retain(|app| app.id != id));
+                    apps.update(|slot| {
+                        if let Some(Ok(list)) = slot {
+                            list.retain(|app| app.id != id);
+                        }
+                    });
                     if selected_id.with_untracked(|cur| cur.as_deref() == Some(&*id)) {
                         selected_id.set(None);
                     }
-                    reload_apps.run(());
+                    apps.refetch();
                 }
-                Err(message) => error.set(Some(message)),
+                Err(err) => error.set(Some(error_message(&err))),
             }
             busy_app.set(None);
         });
@@ -131,16 +143,18 @@ fn MainApp(
                 rename_binary: true,
                 ..Default::default()
             };
-            match api::update_app(&request).await {
+            match server_fns::update_app(request).await {
                 Ok(updated) => {
-                    apps.update(|list| {
-                        if let Some(existing) = list.iter_mut().find(|app| app.id == id) {
+                    apps.update(|slot| {
+                        if let Some(Ok(list)) = slot
+                            && let Some(existing) = list.iter_mut().find(|app| app.id == id)
+                        {
                             *existing = updated;
                         }
                     });
-                    reload_apps.run(());
+                    apps.refetch();
                 }
-                Err(message) => error.set(Some(message)),
+                Err(err) => error.set(Some(error_message(&err))),
             }
             busy_app.set(None);
         });
@@ -152,26 +166,28 @@ fn MainApp(
         }
         setting_mime.set(Some((Arc::clone(&id), Arc::clone(&mime))));
         spawn_local(async move {
-            match api::set_default_handler(&id, &mime).await {
+            match server_fns::set_default_handler(Arc::clone(&id), Arc::clone(&mime)).await {
                 Ok(()) => {
-                    apps.update(|list| {
-                        for app in list.iter_mut() {
-                            if app.id == id {
-                                if !app.default_mime_types.contains(mime.as_ref()) {
+                    apps.update(|slot| {
+                        if let Some(Ok(list)) = slot {
+                            for app in list.iter_mut() {
+                                if app.id == id {
+                                    if !app.default_mime_types.contains(mime.as_ref()) {
+                                        Arc::make_mut(app)
+                                            .default_mime_types
+                                            .insert(Arc::clone(&mime));
+                                    }
+                                } else if app.default_mime_types.contains(mime.as_ref()) {
                                     Arc::make_mut(app)
                                         .default_mime_types
-                                        .insert(Arc::clone(&mime));
+                                        .shift_remove(mime.as_ref());
                                 }
-                            } else if app.default_mime_types.contains(mime.as_ref()) {
-                                Arc::make_mut(app)
-                                    .default_mime_types
-                                    .shift_remove(mime.as_ref());
                             }
                         }
                     });
-                    reload_apps.run(());
+                    apps.refetch();
                 }
-                Err(message) => error.set(Some(message)),
+                Err(err) => error.set(Some(error_message(&err))),
             }
             setting_mime.set(None);
         });
@@ -180,8 +196,8 @@ fn MainApp(
     let selected = Memo::new(move |_| {
         selected_id.with(|id| {
             let id = id.as_deref()?;
-            apps.with(|apps| {
-                apps.iter()
+            with_apps(apps, |list| {
+                list.iter()
                     .find(|app| app.id.as_ref() == id)
                     .map(Arc::clone)
             })
@@ -198,8 +214,8 @@ fn MainApp(
         let query = debounced_query.with(|q| q.to_lowercase());
         let managed_only = section.get() == Section::Managed;
         let category = category_filter.get();
-        apps.with(|apps| {
-            apps.iter()
+        with_apps(apps, |list| {
+            list.iter()
                 .filter(|app| {
                     let matches_category = match category {
                         None => true,
@@ -250,9 +266,9 @@ fn MainApp(
         groups
     });
 
-    let category_options = Memo::new(move |_| apps.with(|apps| standard_categories(apps)));
+    let category_options = Memo::new(move |_| with_apps(apps, standard_categories));
 
-    let extra_category_options = Memo::new(move |_| apps.with(|apps| extra_categories(apps)));
+    let extra_category_options = Memo::new(move |_| with_apps(apps, extra_categories));
 
     let filtered_extra_categories = Memo::new(move |_| {
         let filter = debounced_extra_query.with(|q| q.trim().to_lowercase());
@@ -293,7 +309,7 @@ fn MainApp(
                 on:click=move |_| {
                     section.set(target);
                     if matches!(target, Section::Installed | Section::Managed) {
-                        reload_apps.run(());
+                        apps.refetch();
                     }
                 }
             >
@@ -451,7 +467,7 @@ fn MainApp(
                                         }
                                     />
                                     <button on:click=move |_| {
-                                        reload_apps.run(())
+                                        apps.refetch();
                                     }>{move || t(locale.get(), "common.refresh")}</button>
                                 }
                             })
@@ -558,19 +574,13 @@ fn MainApp(
                     })
             }}
 
-            <InstallDialog
-                open=install_open
-                locale=locale.read_only()
-                apps=apps
-                reload_apps=reload_apps
-            />
+            <InstallDialog open=install_open locale=locale.read_only() apps=apps />
 
             <EditAppDialog
                 target=edit_target
                 locale=locale.read_only()
                 apps=apps
                 selected_id=selected_id
-                reload_apps=reload_apps
             />
         </div>
     }
@@ -578,106 +588,106 @@ fn MainApp(
 
 #[component]
 pub fn App() -> impl IntoView {
-    let apps = RwSignal::new(Vec::<Arc<AppInfo>>::new());
-    let settings = RwSignal::new(Settings::default());
-    let locale = RwSignal::new(Locale::EnUs);
-    let locations = RwSignal::new(Vec::<(Arc<str>, Arc<str>)>::new());
+    let boot = OnceResource::new(server_fns::get_boot_data());
+    let apps = Resource::new(|| (), |()| server_fns::list_apps());
+    let locations = Resource::new(|| (), |()| server_fns::get_locations());
     let error = RwSignal::new(Option::<String>::None);
-    let boot_ready = RwSignal::new(false);
-    let standalone_install_target = RwSignal::new(Option::<Box<str>>::None);
+    let standalone_dismissed = RwSignal::new(false);
     let standalone_open = RwSignal::new(true);
 
-    let reload_apps = Callback::new(move |()| {
-        spawn_local(async move {
-            match api::list_apps().await {
-                Ok(list) => {
-                    if apps.with_untracked(|current| current != &list) {
-                        apps.set(list);
-                    }
-                }
-                Err(message) => error.set(Some(message)),
+    Effect::new(move |_| {
+        apps.with(|state| {
+            if let Some(Err(err)) = state {
+                error.set(Some(error_message(err)));
             }
         });
     });
 
-    let reload_locations = Callback::new(move |()| {
-        spawn_local(async move {
-            match api::get_locations().await {
-                Ok(found) => locations.set(found),
-                Err(message) => error.set(Some(message)),
+    Effect::new(move |_| {
+        locations.with(|state| {
+            if let Some(Err(err)) = state {
+                error.set(Some(error_message(err)));
             }
         });
     });
 
     let on_open_library = Callback::new(move |()| {
         spawn_local(async move {
-            if let Err(message) = api::open_main_window().await {
-                error.set(Some(message));
+            if let Err(err) = server_fns::open_main_window().await {
+                error.set(Some(error_message(&err)));
             }
-            standalone_install_target.set(None);
-            reload_apps.run(());
-            reload_locations.run(());
+            standalone_dismissed.set(true);
+            apps.refetch();
+            locations.refetch();
         });
     });
 
-    Effect::new(move |_| {
-        spawn_local(async move {
-            let launch_target = api::get_launch_install_target().await.ok().flatten();
-            let system_locale = api::get_system_locale().await.ok();
-            match api::get_settings().await {
-                Ok(stored) => {
-                    let tag = stored
-                        .locale
-                        .as_deref()
-                        .or(system_locale.as_deref())
-                        .unwrap_or_default();
-                    locale.set(Locale::from_tag(tag));
-                    settings.set(stored);
-                }
-                Err(message) => error.set(Some(message)),
-            }
-            if let Some(target) = launch_target {
-                standalone_install_target.set(Some(target));
-                boot_ready.set(true);
-                reload_apps.run(());
-            } else {
-                boot_ready.set(true);
-                reload_apps.run(());
-                reload_locations.run(());
-            }
-        });
-    });
+    view! {
+        <Transition fallback=|| {
+            view! { <div class="boot-screen"></div> }
+        }>
+            {move || {
+                Suspend::new(async move {
+                    let boot_data = match boot.await {
+                        Ok(data) => data,
+                        Err(err) => {
+                            error.set(Some(error_message(&err)));
+                            BootData {
+                                settings: Settings::default(),
+                                system_locale: Box::from("en-US"),
+                                launch_install_target: None,
+                            }
+                        }
+                    };
+                    let initial_locale = {
+                        let tag = boot_data
+                            .settings
+                            .locale
+                            .as_deref()
+                            .unwrap_or(&boot_data.system_locale);
+                        Locale::from_tag(tag)
+                    };
+                    let settings = RwSignal::new(boot_data.settings);
+                    let locale = RwSignal::new(initial_locale);
+                    let launch_target = boot_data.launch_install_target;
+                    let _ = apps.by_ref().await;
+                    move || {
+                        if let Some(target) = launch_target
+                            .as_ref()
+                            .filter(|_| !standalone_dismissed.get())
+                        {
+                            Either::Left(
 
-    move || {
-        if !boot_ready.get() {
-            EitherOf3::A(view! { <div class="boot-screen"></div> })
-        } else if let Some(target) = standalone_install_target.get() {
-            EitherOf3::B(view! {
-                <div class="standalone-shell">
-                    <InstallDialog
-                        open=standalone_open
-                        locale=locale.read_only()
-                        apps=apps
-                        reload_apps=reload_apps
-                        initial_source=target
-                        standalone=true
-                        on_open_library=on_open_library
-                    />
-                </div>
-            })
-        } else {
-            EitherOf3::C(view! {
-                <MainApp
-                    apps=apps
-                    settings=settings
-                    locale=locale
-                    locations=locations.read_only()
-                    reload_apps=reload_apps
-                    reload_locations=reload_locations
-                    error=error
-                />
-            })
-        }
+                                view! {
+                                    <div class="standalone-shell">
+                                        <InstallDialog
+                                            open=standalone_open
+                                            locale=locale.read_only()
+                                            apps=apps
+                                            initial_source=target.clone()
+                                            standalone=true
+                                            on_open_library=on_open_library
+                                        />
+                                    </div>
+                                },
+                            )
+                        } else {
+                            Either::Right(
+                                view! {
+                                    <MainApp
+                                        apps=apps
+                                        settings=settings
+                                        locale=locale
+                                        locations=locations
+                                        error=error
+                                    />
+                                },
+                            )
+                        }
+                    }
+                })
+            }}
+        </Transition>
     }
 }
 

@@ -21,13 +21,15 @@ use crate::components::category_picker::{
     collect_known_categories,
 };
 use crate::components::mime_picker::MimeTypeEditor;
+use crate::format;
 use crate::i18n::{
     Locale,
     t,
 };
-use crate::{
-    api,
-    format,
+use crate::server_fns::{
+    self,
+    AppsResource,
+    error_message,
 };
 
 /// Editable properties of an already installed application.
@@ -148,9 +150,8 @@ impl EditForm {
 pub fn EditAppDialog(
     target: RwSignal<Option<Arc<AppInfo>>>,
     locale: ReadSignal<Locale>,
-    apps: RwSignal<Vec<Arc<AppInfo>>>,
+    apps: AppsResource,
     selected_id: RwSignal<Option<Arc<str>>>,
-    reload_apps: Callback<()>,
 ) -> impl IntoView {
     let form = Store::new(EditForm::default());
     let cat_menu_open = RwSignal::new(false);
@@ -176,7 +177,14 @@ pub fn EditAppDialog(
     let known_categories = Memo::new(move |_| {
         target.with(|current| {
             let extra = current.as_deref().map(|app| &app.desktop_categories);
-            apps.with(|apps| collect_known_categories(apps, extra))
+            apps.with(|state| {
+                let list = state
+                    .as_ref()
+                    .and_then(|res| res.as_ref().ok())
+                    .map(Vec::as_slice)
+                    .unwrap_or(&[]);
+                collect_known_categories(list, extra)
+            })
         })
     });
 
@@ -203,22 +211,24 @@ pub fn EditAppDialog(
         let original_id = Arc::clone(&original.id);
         busy.set(true);
         spawn_local(async move {
-            match api::update_app(&request).await {
+            match server_fns::update_app(request).await {
                 Ok(updated) => {
                     let next_id = Arc::clone(&updated.id);
-                    apps.update(|list| {
-                        if let Some(existing) = list.iter_mut().find(|a| a.id == original_id) {
-                            *existing = updated;
-                        } else {
-                            list.push(updated);
+                    apps.update(|slot| {
+                        if let Some(Ok(list)) = slot {
+                            if let Some(existing) = list.iter_mut().find(|a| a.id == original_id) {
+                                *existing = updated;
+                            } else {
+                                list.push(updated);
+                            }
+                            list.sort_by_key(|a| a.name.to_lowercase());
                         }
-                        list.sort_by_key(|a| a.name.to_lowercase());
                     });
                     selected_id.set(Some(next_id));
-                    reload_apps.run(());
+                    apps.refetch();
                     close();
                 }
-                Err(error) => local_error.set(Some(error)),
+                Err(error) => local_error.set(Some(error_message(&error))),
             }
             busy.set(false);
         });
@@ -485,14 +495,14 @@ pub fn EditAppDialog(
                                                     type="button"
                                                     on:click=move |_| {
                                                         spawn_local(async move {
-                                                            match api::pick_icon_file().await {
+                                                            match server_fns::pick_icon_file().await {
                                                                 Ok(Some(picked)) => {
                                                                     form.icon_path().set(String::from(picked.path));
                                                                     form.icon_preview().set(picked.preview);
                                                                     local_error.set(None);
                                                                 }
                                                                 Ok(None) => {}
-                                                                Err(error) => local_error.set(Some(error)),
+                                                                Err(error) => local_error.set(Some(error_message(&error))),
                                                             }
                                                         });
                                                     }

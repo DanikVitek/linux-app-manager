@@ -4,24 +4,58 @@ version.workspace = true
 edition.workspace = true
 license.workspace = true
 
+[lib]
+name = "linux_app_manager_ui"
+path = "src/lib.rs"
+
+[[bin]]
+name = "linux-app-manager-ui"
+path = "src/main.rs"
+
+[features]
+default = []
+csr = ["leptos/csr"]
+hydrate = ["leptos/hydrate"]
+ssr = [
+    "leptos/ssr",
+    "server_fn/ssr",
+    "dep:hashbrown",
+    "dep:lam-backend",
+    "dep:tokio",
+]
+
 [dependencies]
 api-types = { workspace = true }
-console_error_panic_hook = { workspace = true }
+bytes = { workspace = true }
+futures = { workspace = true }
+hashbrown = { workspace = true, optional = true }
+http = { workspace = true }
 indexmap = { workspace = true }
-js-sys = { workspace = true }
-leptos = { workspace = true, features = ["csr"] }
+lam-backend = { workspace = true, optional = true }
+leptos = { workspace = true }
 leptos-use-signal-debounce-throttle = { workspace = true }
 reactive_stores = { workspace = true }
 serde = { workspace = true, features = ["derive", "rc"] }
-serde-wasm-bindgen = { workspace = true }
+server_fn = { workspace = true, default-features = false, features = ["cbor"] }
+tokio = { workspace = true, features = ["rt-multi-thread"], optional = true }
+
+[target.'cfg(target_arch = "wasm32")'.dependencies]
+console_error_panic_hook = { workspace = true }
+js-sys = { workspace = true }
+send_wrapper = { workspace = true }
 wasm-bindgen = { workspace = true }
 wasm-bindgen-futures = { workspace = true }
+
+[dev-dependencies]
+ciborium = { workspace = true }
+proptest = { workspace = true }
+tokio = { workspace = true, features = ["macros", "rt-multi-thread"] }
 
 [lints]
 workspace = true
 
 [workspace]
-members = ["crates/api-types", "src-tauri"]
+members = ["crates/api-types", "crates/backend", "src-tauri"]
 resolver = "3"
 
 [workspace.package]
@@ -31,11 +65,17 @@ license = "GPL-3.0-or-later"
 
 [workspace.dependencies]
 api-types = { path = "crates/api-types" }
+lam-backend = { path = "crates/backend" }
+linux-app-manager-ui = { path = "." }
 
 base64 = "0.23.1"
+bytes = "1.12.2"
+ciborium = "0.2.2"
 console_error_panic_hook = "0.1.7"
 flate2 = "1.1.11"
+futures = "0.3.34"
 hashbrown = "0.17.2"
+http = "1.6.0"
 imagesize = "0.15.0"
 indexmap = "2.15.0"
 js-sys = "0.3.107"
@@ -45,9 +85,10 @@ parking_lot = "0.13.0"
 proptest = "1.12.0"
 reactive_stores = "0.4.4"
 reqwest = "0.13.5"
+send_wrapper = "0.6.0"
 serde = "1.0.230"
-serde-wasm-bindgen = "0.6.5"
 serde_json = "1.0.157"
+server_fn = "0.8.13"
 sha2 = "0.11.3"
 sys-locale = "0.3.2"
 tar = "0.4.46"
@@ -57,6 +98,7 @@ tauri-plugin-dialog = "2.9.0"
 temp-env = "0.3.6"
 tempfile = "3.27.0"
 thiserror = "2.0.21"
+tokio = "1.54.1"
 toml = "1.2.3"
 tracing = "0.1.44"
 tracing-subscriber = "0.3.23"

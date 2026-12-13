@@ -1,15 +1,16 @@
-mod api;
-mod app;
-mod components;
-mod format;
-mod i18n;
-
-use app::App;
-use leptos::prelude::*;
-
+#[cfg(any(feature = "csr", feature = "hydrate"))]
 fn main() {
+    use leptos::prelude::*;
+    use linux_app_manager_ui::App;
+
     console_error_panic_hook::set_once();
-    mount_to_body(|| {
-        view! { <App /> }
-    });
+
+    #[cfg(feature = "hydrate")]
+    leptos::mount::hydrate_body(App);
+
+    #[cfg(all(feature = "csr", not(feature = "hydrate")))]
+    mount_to_body(App);
 }
+
+#[cfg(not(any(feature = "csr", feature = "hydrate")))]
+fn main() {}

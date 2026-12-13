@@ -2,18 +2,20 @@
 
 use std::sync::Arc;
 
-use api_types::{
-    Settings,
-    SystemIntegrationStatus,
-};
+use api_types::Settings;
+use leptos::either::Either;
 use leptos::prelude::*;
 use leptos::task::spawn_local;
 use reactive_stores::Store;
 
-use crate::api;
 use crate::i18n::{
     Locale,
     t,
+};
+use crate::server_fns::{
+    self,
+    LocationsResource,
+    error_message,
 };
 
 #[derive(Debug, Default, Store)]
@@ -29,7 +31,7 @@ struct SettingsForm {
 pub fn SettingsPanel(
     locale: RwSignal<Locale>,
     settings: RwSignal<Settings>,
-    locations: ReadSignal<Vec<(Arc<str>, Arc<str>)>>,
+    locations: LocationsResource,
     on_saved: Callback<()>,
     set_error: WriteSignal<Option<String>>,
 ) -> impl IntoView {
@@ -37,7 +39,7 @@ pub fn SettingsPanel(
         group: true,
         ..Default::default()
     });
-    let integration = RwSignal::new(Option::<SystemIntegrationStatus>::None);
+    let integration = Resource::new(|| (), |()| server_fns::get_system_integration_status());
     let integration_busy = RwSignal::new(false);
 
     Effect::new(move |_| {
@@ -54,10 +56,9 @@ pub fn SettingsPanel(
     });
 
     Effect::new(move |_| {
-        spawn_local(async move {
-            match api::get_system_integration_status().await {
-                Ok(status) => integration.set(Some(status)),
-                Err(error) => set_error.set(Some(error)),
+        integration.with(|state| {
+            if let Some(Err(err)) = state {
+                set_error.set(Some(error_message(err)));
             }
         });
     });
@@ -68,9 +69,9 @@ pub fn SettingsPanel(
         }
         integration_busy.set(true);
         spawn_local(async move {
-            match api::set_kde_context_menu(enabled).await {
-                Ok(updated) => integration.set(Some(updated)),
-                Err(error) => set_error.set(Some(error)),
+            match server_fns::set_kde_context_menu(enabled).await {
+                Ok(updated) => integration.set(Some(Ok(updated))),
+                Err(error) => set_error.set(Some(error_message(&error))),
             }
             integration_busy.set(false);
         });
@@ -87,13 +88,13 @@ pub fn SettingsPanel(
             }
         });
         spawn_local(async move {
-            match api::set_settings(&next).await {
+            match server_fns::save_settings(next).await {
                 Ok(stored) => {
                     settings.set(stored);
                     form.saved().set(true);
                     on_saved.run(());
                 }
-                Err(error) => set_error.set(Some(error)),
+                Err(error) => set_error.set(Some(error_message(&error))),
             }
         });
     };
@@ -175,9 +176,10 @@ pub fn SettingsPanel(
                     <strong>{move || t(locale.get(), "settings.kdeContextMenu")}</strong>
                     {move || {
                         integration
-                            .with(|status| {
-                                status
+                            .with(|state| {
+                                state
                                     .as_ref()
+                                    .and_then(|res| res.as_ref().ok())
                                     .map(|status| {
                                         match (
                                             status.kde_user_installed,
@@ -204,9 +206,10 @@ pub fn SettingsPanel(
                 </p>
                 {move || {
                     integration
-                        .with(|status| {
-                            status
+                        .with(|state| {
+                            state
                                 .as_ref()
+                                .and_then(|res| res.as_ref().ok())
                                 .is_some_and(|s| s.kde_system_installed && !s.kde_user_installed)
                         })
                         .then(|| {
@@ -221,12 +224,16 @@ pub fn SettingsPanel(
                     <input
                         type="checkbox"
                         disabled=move || {
-                            integration_busy.get() || integration.with(Option::is_none)
+                            integration_busy.get()
+                                || integration.with(|state| !matches!(state, Some(Ok(_))))
                         }
                         prop:checked=move || {
                             integration
-                                .with(|status| {
-                                    status.as_ref().is_some_and(|s| s.kde_user_installed)
+                                .with(|state| {
+                                    state
+                                        .as_ref()
+                                        .and_then(|res| res.as_ref().ok())
+                                        .is_some_and(|s| s.kde_user_installed)
                                 })
                         }
                         on:change=move |event| {
@@ -237,9 +244,10 @@ pub fn SettingsPanel(
                 </label>
                 {move || {
                     integration
-                        .with(|status| {
-                            status
+                        .with(|state| {
+                            state
                                 .as_ref()
+                                .and_then(|res| res.as_ref().ok())
                                 .map(|status| {
                                     (
                                         Arc::clone(&status.kde_user_path),
@@ -262,11 +270,36 @@ pub fn SettingsPanel(
 
             <h3>{move || t(locale.get(), "settings.locations")}</h3>
             <dl class="meta">
-                <For each=move || locations.get() key=|(key, _)| Arc::clone(key) let(location)>
+                <For
+                    each=move || {
+                        locations
+                            .with(|state| {
+                                match state {
+                                    Some(Ok(list)) => list.clone(),
+                                    _ => Vec::new(),
+                                }
+                            })
+                    }
+                    key=|(key, _)| Arc::clone(key)
+                    let(location)
+                >
                     {
                         let (key, path) = location;
                         view! {
-                            <dt>{move || t(locale.get(), &format!("location.{key}"))}</dt>
+                            <dt>
+                                {move || {
+                                    match key.as_ref() {
+                                        "applications" => {
+                                            Either::Left(t(locale.get(), "location.applications"))
+                                        }
+                                        "binaries" => {
+                                            Either::Left(t(locale.get(), "location.binaries"))
+                                        }
+                                        "icons" => Either::Left(t(locale.get(), "location.icons")),
+                                        _ => Either::Right(Arc::clone(&key)),
+                                    }
+                                }}
+                            </dt>
                             <dd class="mono">{path}</dd>
                         }
                     }
