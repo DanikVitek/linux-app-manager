@@ -6,6 +6,7 @@ pub mod icons;
 pub mod integration;
 pub mod mimeapps;
 
+use std::path;
 use std::sync::Arc;
 
 use hashbrown::HashSet;
@@ -43,7 +44,7 @@ pub fn scan(locale: Option<&str>, show_hidden: bool) -> Vec<entry::DesktopEntry>
             let id: Arc<str> = relative
                 .with_extension("")
                 .to_string_lossy()
-                .replace(std::path::MAIN_SEPARATOR, "-")
+                .replace(path::MAIN_SEPARATOR, "-")
                 .into();
             if !seen.insert(Arc::clone(&id)) {
                 continue;

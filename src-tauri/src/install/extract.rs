@@ -10,12 +10,16 @@ use std::io::{
     BufReader,
     Read,
 };
-use std::os::unix;
+use std::os::unix::fs::{
+    self as unix_fs,
+    PermissionsExt as _,
+};
 use std::path::{
     Component,
     Path,
     PathBuf,
 };
+use std::process::Command;
 
 use api_types::BundleKind;
 use zip::ZipArchive;
@@ -27,15 +31,13 @@ const MAX_EXTRACTED: u64 = 8 * 1024 * 1024 * 1024;
 
 /// Extract an AppImage into `work` using its embedded runtime.
 pub fn extract_appimage(source: &Path, staging: &Path, work: &Path) -> Result<(), Error> {
-    use std::os::unix::fs::PermissionsExt as _;
-
     let temporary = staging.join("source.AppImage");
     fs::copy(source, &temporary)?;
     let mut permissions = fs::metadata(&temporary)?.permissions();
     permissions.set_mode(0o755);
     fs::set_permissions(&temporary, permissions)?;
 
-    let output = std::process::Command::new(&temporary)
+    let output = Command::new(&temporary)
         .arg("--appimage-extract")
         .current_dir(work)
         .output()?;
@@ -66,8 +68,6 @@ pub fn extract_archive(kind: BundleKind, source: &Path, work: &Path) -> Result<(
 }
 
 fn extract_tar<R: Read>(reader: R, work: &Path) -> Result<(), Error> {
-    use unix::fs::PermissionsExt as _;
-
     let mut archive = tar::Archive::new(reader);
     let mut total = 0u64;
     for entry in archive.entries()? {
@@ -101,7 +101,7 @@ fn extract_tar<R: Read>(reader: R, work: &Path) -> Result<(), Error> {
                         fs::create_dir_all(parent)?;
                     }
                     let _ = fs::remove_file(&destination);
-                    unix::fs::symlink(target, &destination)?;
+                    unix_fs::symlink(target, &destination)?;
                 }
             }
             tar::EntryType::Link => {
@@ -123,8 +123,6 @@ fn extract_tar<R: Read>(reader: R, work: &Path) -> Result<(), Error> {
 }
 
 fn extract_zip(source: &Path, work: &Path) -> Result<(), Error> {
-    use unix::fs::PermissionsExt as _;
-
     let file = File::open(source)?;
     let mut archive = ZipArchive::new(BufReader::new(file))?;
     let mut total = 0u64;
@@ -152,7 +150,7 @@ fn extract_zip(source: &Path, work: &Path) -> Result<(), Error> {
             entry.read_to_string(&mut target)?;
             if let Some(target) = safe_link_target(work, &destination, Path::new(&target)) {
                 let _ = fs::remove_file(&destination);
-                unix::fs::symlink(target, &destination)?;
+                unix_fs::symlink(target, &destination)?;
             }
             continue;
         }
@@ -253,7 +251,7 @@ mod tests {
         let temp = tempfile::tempdir().unwrap();
         let archive = temp.path().join("bundle.zip");
         {
-            let file = fs::File::create(&archive).unwrap();
+            let file = File::create(&archive).unwrap();
             let mut writer = zip::ZipWriter::new(file);
             let options = zip::write::SimpleFileOptions::default().unix_permissions(0o755);
             writer.start_file("app/bin/tool", options).unwrap();

@@ -4,6 +4,10 @@ use std::path::{
     Path,
     PathBuf,
 };
+use std::{
+    env,
+    fs,
+};
 
 use base64::Engine as _;
 
@@ -39,7 +43,7 @@ pub fn resolve_icon(name: &str) -> Option<PathBuf> {
         if hicolor.is_dir() {
             themes.push(hicolor);
         }
-        if let Ok(entries) = std::fs::read_dir(&icons_dir) {
+        if let Ok(entries) = fs::read_dir(&icons_dir) {
             for entry in entries.flatten() {
                 if entry.file_name() == "hicolor" {
                     continue;
@@ -63,9 +67,9 @@ pub fn resolve_icon(name: &str) -> Option<PathBuf> {
         }
     }
 
-    if let Some(home) = std::env::var_os("HOME") {
+    if let Some(home) = env::var_os("HOME") {
         let icons_dir = PathBuf::from(home).join(".icons");
-        if let Ok(entries) = std::fs::read_dir(&icons_dir) {
+        if let Ok(entries) = fs::read_dir(&icons_dir) {
             for entry in entries.flatten() {
                 if let Some(found) = search_theme(&entry.path(), name) {
                     return Some(found);
@@ -112,11 +116,11 @@ pub fn data_url(path: &Path) -> Option<String> {
         Some(ext) if ext == "jpg" || ext == "jpeg" => "image/jpeg",
         _ => return None,
     };
-    let metadata = std::fs::metadata(path).ok()?;
+    let metadata = fs::metadata(path).ok()?;
     if metadata.len() > 4 * 1024 * 1024 {
         return None;
     }
-    let bytes = std::fs::read(path).ok()?;
+    let bytes = fs::read(path).ok()?;
     Some(format!(
         "data:{mime};base64,{}",
         base64::engine::general_purpose::STANDARD.encode(bytes)

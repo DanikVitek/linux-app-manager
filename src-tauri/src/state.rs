@@ -1,5 +1,6 @@
 //! Shared runtime state managed by Tauri.
 
+use std::path::PathBuf;
 use std::sync::Arc;
 
 use api_types::Settings;
@@ -9,6 +10,7 @@ use parking_lot::{
     RwLock,
 };
 
+use crate::error::Error;
 use crate::settings;
 
 /// State shared by all commands.
@@ -44,14 +46,14 @@ impl AppState {
     }
 
     /// Replace and persist settings.
-    pub fn update_settings(&self, new: Settings) -> Result<Settings, crate::error::Error> {
+    pub fn update_settings(&self, new: Settings) -> Result<Settings, Error> {
         settings::save(&new)?;
         *self.settings.write() = new.clone();
         Ok(new)
     }
 
     /// Resolved installation root.
-    pub fn install_root(&self) -> Result<std::path::PathBuf, crate::error::Error> {
+    pub fn install_root(&self) -> Result<PathBuf, Error> {
         let settings = self.settings.read();
         settings::resolve_install_root(settings.install_root.as_deref())
     }

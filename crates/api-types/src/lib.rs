@@ -7,11 +7,13 @@
 //! unused allocation capacity. Serialization is identical to `String`.
 
 use core::borrow::Borrow;
-use core::str::FromStr;
-use core::{
-    cmp,
-    fmt,
+use core::cmp;
+use core::fmt::{
+    self,
+    Display,
+    Formatter,
 };
+use core::str::FromStr;
 use std::collections::BTreeSet;
 use std::sync::Arc;
 
@@ -118,8 +120,8 @@ impl AsRef<str> for StandardCategory {
     }
 }
 
-impl fmt::Display for StandardCategory {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+impl Display for StandardCategory {
+    fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
         f.write_str(self.as_str())
     }
 }
@@ -177,8 +179,8 @@ impl AsRef<str> for Category {
     }
 }
 
-impl fmt::Display for Category {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+impl Display for Category {
+    fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
         f.write_str(self.as_str())
     }
 }
@@ -213,7 +215,7 @@ impl<'de> Deserialize<'de> for Category {
         impl de::Visitor<'_> for CategoryVisitor {
             type Value = Category;
 
-            fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+            fn expecting(&self, f: &mut Formatter<'_>) -> fmt::Result {
                 f.write_str("a desktop category string")
             }
 

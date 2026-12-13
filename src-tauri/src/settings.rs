@@ -1,5 +1,11 @@
 //! Loading and persisting user settings.
 
+use std::path::PathBuf;
+use std::{
+    env,
+    fs,
+};
+
 use api_types::Settings;
 
 use crate::error::Error;
@@ -8,7 +14,7 @@ use crate::paths;
 /// Read settings from disk, falling back to defaults when absent or invalid.
 pub fn load() -> Settings {
     let path = paths::settings_path();
-    match std::fs::read_to_string(&path) {
+    match fs::read_to_string(&path) {
         Ok(contents) => toml::from_str(&contents).unwrap_or_default(),
         Err(_) => Settings::default(),
     }
@@ -22,22 +28,22 @@ pub fn save(settings: &Settings) -> Result<(), Error> {
     }
     let contents = toml::to_string_pretty(settings)?;
     let tmp = path.with_extension("toml.tmp");
-    std::fs::write(&tmp, contents)?;
-    std::fs::rename(&tmp, &path)?;
+    fs::write(&tmp, contents)?;
+    fs::rename(&tmp, &path)?;
     Ok(())
 }
 
 /// Expand a leading `~` and validate that the result is absolute.
-pub fn resolve_install_root(root: Option<&str>) -> Result<std::path::PathBuf, Error> {
+pub fn resolve_install_root(root: Option<&str>) -> Result<PathBuf, Error> {
     let Some(root) = root else {
         return Ok(paths::default_install_root());
     };
     let root = root.trim();
     let expanded = if let Some(rest) = root.strip_prefix("~/") {
-        let home = std::env::var_os("HOME").unwrap_or_default();
-        std::path::PathBuf::from(home).join(rest)
+        let home = env::var_os("HOME").unwrap_or_default();
+        PathBuf::from(home).join(rest)
     } else {
-        std::path::PathBuf::from(root)
+        PathBuf::from(root)
     };
     if !expanded.is_absolute() {
         return Err(Error::msg(format!(

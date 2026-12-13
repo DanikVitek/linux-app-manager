@@ -4,8 +4,17 @@ mod extract;
 mod source;
 mod system;
 
-use std::fs;
+use core::cmp::Reverse;
+use std::fs::{
+    self,
+    Permissions,
+};
+use std::os::unix::fs::{
+    self as unix_fs,
+    PermissionsExt as _,
+};
 use std::path::{
+    self,
     Path,
     PathBuf,
 };
@@ -651,13 +660,11 @@ fn find_bundle_icon(root: &Path, desktop_icon: Option<&str>, name: &str) -> Opti
         score -= walked.depth() as i32;
         scored.push((score, path.to_path_buf()));
     }
-    scored.sort_by_key(|entry| core::cmp::Reverse(entry.0));
+    scored.sort_by_key(|entry| Reverse(entry.0));
     scored.into_iter().next().map(|(_, path)| path)
 }
 
 fn executable_candidates(root: &Path, name: &str, desktop_exec: Option<&str>) -> Vec<Arc<str>> {
-    use std::os::unix::fs::PermissionsExt as _;
-
     let slug = util::slugify(name);
     let exec_program = desktop_exec.and_then(entry::exec_program);
     let mut scored: Vec<(i32, Arc<str>)> = Vec::new();
@@ -674,7 +681,7 @@ fn executable_candidates(root: &Path, name: &str, desktop_exec: Option<&str>) ->
         let relative = path.strip_prefix(root).unwrap_or(path);
         let relative = relative
             .to_string_lossy()
-            .replace(std::path::MAIN_SEPARATOR, "/");
+            .replace(path::MAIN_SEPARATOR, "/");
         let file_name = util::file_name(path);
         let stem = path
             .file_stem()
@@ -831,13 +838,11 @@ fn create_bin_link(
             link.display()
         )));
     }
-    std::os::unix::fs::symlink(executable, &link)?;
+    unix_fs::symlink(executable, &link)?;
     Ok(link)
 }
 
 fn set_executable(path: &Path) -> Result<(), Error> {
-    use std::os::unix::fs::PermissionsExt as _;
-
     let mut permissions = fs::metadata(path)?.permissions();
     permissions.set_mode(permissions.mode() | 0o111);
     fs::set_permissions(path, permissions)?;
@@ -845,8 +850,6 @@ fn set_executable(path: &Path) -> Result<(), Error> {
 }
 
 fn copy_tree(from: &Path, to: &Path) -> Result<(), Error> {
-    use std::os::unix::fs::PermissionsExt as _;
-
     use walkdir::os::unix::PermissionsExt as _;
 
     for walked in WalkDir::new(from)
@@ -866,14 +869,14 @@ fn copy_tree(from: &Path, to: &Path) -> Result<(), Error> {
                 fs::create_dir_all(parent)?;
             }
             let target = fs::read_link(walked.path())?;
-            std::os::unix::fs::symlink(target, &destination)?;
+            unix_fs::symlink(target, &destination)?;
         } else if walked.file_type().is_file() {
             if let Some(parent) = destination.parent() {
                 fs::create_dir_all(parent)?;
             }
             fs::copy(walked.path(), &destination)?;
             if let Ok(metadata) = walked.metadata() {
-                let perms = fs::Permissions::from_mode(metadata.permissions().mode());
+                let perms = Permissions::from_mode(metadata.permissions().mode());
                 let _ = fs::set_permissions(&destination, perms);
             }
         }
@@ -1075,6 +1078,8 @@ fn write_desktop(spec: &DesktopSpec<'_>) -> Result<PathBuf, Error> {
 
 #[cfg(test)]
 mod tests {
+    use std::fs::File;
+
     use api_types::{
         InstallOptions,
         InstallRequest,
@@ -1084,26 +1089,24 @@ mod tests {
     use super::*;
 
     fn make_bundle(root: &Path) -> PathBuf {
-        use std::os::unix::fs::PermissionsExt as _;
-
         let bundle = root.join("bundle/MyApp");
-        std::fs::create_dir_all(bundle.join("bin")).unwrap();
+        fs::create_dir_all(bundle.join("bin")).unwrap();
         let executable = bundle.join("bin/myapp");
-        std::fs::write(&executable, b"\x7fELF\x02\x01\x01\x00fake").unwrap();
-        std::fs::set_permissions(&executable, std::fs::Permissions::from_mode(0o755)).unwrap();
-        std::fs::write(
+        fs::write(&executable, b"\x7fELF\x02\x01\x01\x00fake").unwrap();
+        fs::set_permissions(&executable, Permissions::from_mode(0o755)).unwrap();
+        fs::write(
             bundle.join("myapp.desktop"),
             "[Desktop Entry]\nType=Application\nName=My App\nComment=A fixture\nExec=myapp %U\nIcon=myapp\nCategories=Utility;\nMimeType=x-scheme-handler/myapp;\n",
         )
         .unwrap();
-        std::fs::write(
+        fs::write(
             bundle.join("myapp.svg"),
             "<svg xmlns=\"http://www.w3.org/2000/svg\"/>",
         )
         .unwrap();
 
         let archive_path = root.join("MyApp.tar.gz");
-        let file = std::fs::File::create(&archive_path).unwrap();
+        let file = File::create(&archive_path).unwrap();
         let encoder = flate2::write::GzEncoder::new(file, flate2::Compression::default());
         let mut builder = tar::Builder::new(encoder);
         builder.append_dir_all("MyApp", &bundle).unwrap();
@@ -1119,7 +1122,7 @@ mod tests {
         let data = home.join(".local/share");
         let config = home.join(".config");
         let cache = home.join(".cache");
-        std::fs::create_dir_all(&data).unwrap();
+        fs::create_dir_all(&data).unwrap();
         let archive = make_bundle(root);
         let install_root = home.join(".local/opt");
 
@@ -1150,7 +1153,7 @@ mod tests {
                 assert!(manifest.bin_link.is_symlink());
                 assert!(!manifest.icon_files.is_empty());
 
-                let desktop = std::fs::read_to_string(&manifest.desktop_file).unwrap();
+                let desktop = fs::read_to_string(&manifest.desktop_file).unwrap();
                 assert!(desktop.contains("X-LAM-Managed=true"));
                 assert!(desktop.contains(&format!("Icon={}", info.id)));
                 assert!(desktop.contains(&manifest.bin_link.display().to_string()));
@@ -1172,7 +1175,7 @@ mod tests {
         let data = home.join(".local/share");
         let config = home.join(".config");
         let cache = home.join(".cache");
-        std::fs::create_dir_all(&data).unwrap();
+        fs::create_dir_all(&data).unwrap();
         let archive = make_bundle(root);
         let install_root = home.join(".local/opt");
 
@@ -1215,12 +1218,12 @@ mod tests {
                 assert!(manifest.desktop_file.is_file());
                 assert!(manifest.bin_link.is_symlink());
 
-                let desktop = std::fs::read_to_string(&manifest.desktop_file).unwrap();
+                let desktop = fs::read_to_string(&manifest.desktop_file).unwrap();
                 assert!(desktop.contains("Name=Renamed App"));
                 assert!(desktop.contains("X-LAM-Managed=true"));
 
                 // Payload was overwritten, not duplicated.
-                let payload_entries: Vec<_> = std::fs::read_dir(install_root.join(id.as_ref()))
+                let payload_entries: Vec<_> = fs::read_dir(install_root.join(id.as_ref()))
                     .unwrap()
                     .filter_map(Result::ok)
                     .collect();
@@ -1244,7 +1247,7 @@ mod tests {
         let data = home.join(".local/share");
         let config = home.join(".config");
         let cache = home.join(".cache");
-        std::fs::create_dir_all(&data).unwrap();
+        fs::create_dir_all(&data).unwrap();
         let archive = make_bundle(root);
         let install_root = home.join(".local/opt");
 
@@ -1290,7 +1293,7 @@ mod tests {
                     assert!(icon.is_file());
                 }
 
-                let desktop = std::fs::read_to_string(&manifest.desktop_file).unwrap();
+                let desktop = fs::read_to_string(&manifest.desktop_file).unwrap();
                 assert!(desktop.contains(&format!("Icon={icon_name}")));
 
                 crate::registry::remove(&manifest, &install_root).unwrap();
@@ -1307,10 +1310,10 @@ mod tests {
         let data = home.join(".local/share");
         let config = home.join(".config");
         let cache = home.join(".cache");
-        std::fs::create_dir_all(&data).unwrap();
+        fs::create_dir_all(&data).unwrap();
 
         let icon_path = root.join("brand.png");
-        std::fs::write(&icon_path, b"\x89PNG\r\n\x1a\nfake").unwrap();
+        fs::write(&icon_path, b"\x89PNG\r\n\x1a\nfake").unwrap();
         let archive = make_bundle(root);
         let install_root = home.join(".local/opt");
 
@@ -1349,7 +1352,7 @@ mod tests {
                         .ends_with("brand-icon.png")
                 );
 
-                let desktop = std::fs::read_to_string(&manifest.desktop_file).unwrap();
+                let desktop = fs::read_to_string(&manifest.desktop_file).unwrap();
                 assert!(desktop.contains("Icon=brand-icon"));
 
                 crate::registry::remove(&manifest, &install_root).unwrap();
@@ -1365,7 +1368,7 @@ mod tests {
         let data = home.join(".local/share");
         let config = home.join(".config");
         let cache = home.join(".cache");
-        std::fs::create_dir_all(&data).unwrap();
+        fs::create_dir_all(&data).unwrap();
         let archive = make_bundle(root);
         let install_root = home.join(".local/opt");
 
@@ -1405,7 +1408,7 @@ mod tests {
                 assert_eq!(manifest.icon_name.as_deref(), Some("utilities-terminal"));
                 assert!(manifest.icon_files.is_empty());
 
-                let desktop = std::fs::read_to_string(&manifest.desktop_file).unwrap();
+                let desktop = fs::read_to_string(&manifest.desktop_file).unwrap();
                 assert!(desktop.contains("Name=Custom Name"));
                 assert!(desktop.contains("GenericName=Code Editor"));
                 assert!(desktop.contains("Comment=Custom comment"));
@@ -1421,22 +1424,20 @@ mod tests {
 
     #[test]
     fn inspect_reports_detected_desktop_properties() {
-        use std::os::unix::fs::PermissionsExt as _;
-
         let temp = tempfile::tempdir().unwrap();
         let root = temp.path();
         let home = root.join("home");
         let data = home.join(".local/share");
         let config = home.join(".config");
         let cache = home.join(".cache");
-        std::fs::create_dir_all(&data).unwrap();
+        fs::create_dir_all(&data).unwrap();
 
         let bundle = root.join("bundle/Editor");
-        std::fs::create_dir_all(bundle.join("bin")).unwrap();
+        fs::create_dir_all(bundle.join("bin")).unwrap();
         let executable = bundle.join("bin/editor");
-        std::fs::write(&executable, b"\x7fELF\x02\x01\x01\x00fake").unwrap();
-        std::fs::set_permissions(&executable, std::fs::Permissions::from_mode(0o755)).unwrap();
-        std::fs::write(
+        fs::write(&executable, b"\x7fELF\x02\x01\x01\x00fake").unwrap();
+        fs::set_permissions(&executable, Permissions::from_mode(0o755)).unwrap();
+        fs::write(
             bundle.join("editor.desktop"),
             "[Desktop Entry]\nType=Application\nName=Acme Editor\nGenericName=Text Editor\nComment=Edit source code\nExec=editor %F\nCategories=Development;IDE;\nMimeType=text/plain;\nTerminal=true\nStartupWMClass=acme-editor\n",
         )
@@ -1444,7 +1445,7 @@ mod tests {
 
         let archive_path = root.join("AcmeEditor-2.1.0.tar.gz");
         {
-            let file = std::fs::File::create(&archive_path).unwrap();
+            let file = File::create(&archive_path).unwrap();
             let encoder = flate2::write::GzEncoder::new(file, flate2::Compression::default());
             let mut builder = tar::Builder::new(encoder);
             builder.append_dir_all("Editor", &bundle).unwrap();
@@ -1486,21 +1487,19 @@ mod tests {
 
     /// Bundle with a desktop entry and executable but no icon file.
     fn make_plain_bundle(root: &Path) -> PathBuf {
-        use std::os::unix::fs::PermissionsExt as _;
-
         let bundle = root.join("bundle/PlainApp");
-        std::fs::create_dir_all(bundle.join("bin")).unwrap();
+        fs::create_dir_all(bundle.join("bin")).unwrap();
         let executable = bundle.join("bin/plainapp");
-        std::fs::write(&executable, b"\x7fELF\x02\x01\x01\x00fake").unwrap();
-        std::fs::set_permissions(&executable, std::fs::Permissions::from_mode(0o755)).unwrap();
-        std::fs::write(
+        fs::write(&executable, b"\x7fELF\x02\x01\x01\x00fake").unwrap();
+        fs::set_permissions(&executable, Permissions::from_mode(0o755)).unwrap();
+        fs::write(
             bundle.join("plainapp.desktop"),
             "[Desktop Entry]\nType=Application\nName=Plain App\nComment=No icon here\nExec=plainapp\nIcon=plainapp\nCategories=Utility;\n",
         )
         .unwrap();
 
         let archive_path = root.join("PlainApp.tar.gz");
-        let file = std::fs::File::create(&archive_path).unwrap();
+        let file = File::create(&archive_path).unwrap();
         let encoder = flate2::write::GzEncoder::new(file, flate2::Compression::default());
         let mut builder = tar::Builder::new(encoder);
         builder.append_dir_all("PlainApp", &bundle).unwrap();
@@ -1538,20 +1537,18 @@ mod tests {
             desktop: Option<&DesktopFile>,
             has_icon: bool,
         ) -> (ResolvedSource, Staging) {
-            use std::os::unix::fs::PermissionsExt as _;
-
             let root = temp.join("work/App");
-            std::fs::create_dir_all(root.join("bin")).unwrap();
+            fs::create_dir_all(root.join("bin")).unwrap();
 
             let executable = root.join("bin").join(exec_stem);
-            std::fs::write(&executable, b"\x7fELF\x02\x01\x01\x00fake-binary-payload").unwrap();
-            std::fs::set_permissions(&executable, std::fs::Permissions::from_mode(0o755)).unwrap();
+            fs::write(&executable, b"\x7fELF\x02\x01\x01\x00fake-binary-payload").unwrap();
+            fs::set_permissions(&executable, Permissions::from_mode(0o755)).unwrap();
 
             if let Some(file) = desktop {
-                std::fs::write(root.join(format!("{exec_stem}.desktop")), file.render()).unwrap();
+                fs::write(root.join(format!("{exec_stem}.desktop")), file.render()).unwrap();
             }
             if has_icon {
-                std::fs::write(
+                fs::write(
                     root.join(format!("{exec_stem}.svg")),
                     "<svg xmlns=\"http://www.w3.org/2000/svg\"/>",
                 )

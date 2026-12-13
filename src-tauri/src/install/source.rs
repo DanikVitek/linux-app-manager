@@ -1,13 +1,16 @@
 //! Resolving, downloading and hashing installation sources.
 
-use std::io::Read as _;
+use std::fs::{
+    self,
+    File,
+};
+use std::io::{
+    Read as _,
+    Write as _,
+};
 use std::path::{
     Path,
     PathBuf,
-};
-use std::{
-    fs,
-    io,
 };
 
 use api_types::{
@@ -92,7 +95,7 @@ fn validate_checksum(checksum: &str) -> Result<(), Error> {
 
 /// Hash a file without loading it into memory.
 pub fn hash_file(path: &Path) -> Result<(String, u64), Error> {
-    let mut file = fs::File::open(path)?;
+    let mut file = File::open(path)?;
     let mut hasher = Sha256::new();
     let mut buffer = [0u8; 64 * 1024];
     let mut size = 0u64;
@@ -142,7 +145,7 @@ fn download(url: &str, expected: &str) -> Result<PathBuf, Error> {
             return Err(Error::download("download exceeds the size limit"));
         }
         hasher.update(&buffer[..read]);
-        std::io::Write::write_all(&mut temporary, &buffer[..read])?;
+        temporary.write_all(&buffer[..read])?;
     }
     let actual = util::hex(hasher.finalize().as_ref());
     if actual != expected {
@@ -159,8 +162,7 @@ fn download(url: &str, expected: &str) -> Result<PathBuf, Error> {
 
 /// Detect the bundle format from magic bytes.
 pub fn detect_kind(path: &Path) -> Result<BundleKind, Error> {
-    use io::Read as _;
-    let mut file = fs::File::open(path)?;
+    let mut file = File::open(path)?;
     let mut magic = [0u8; 512];
     let read = file.read(&mut magic)?;
     let magic = &magic[..read];

@@ -1,6 +1,10 @@
 //! XDG-aware filesystem locations used by the application.
 
-use std::path::PathBuf;
+use std::fs;
+use std::path::{
+    Path,
+    PathBuf,
+};
 
 use xdg::BaseDirectories;
 
@@ -94,7 +98,7 @@ pub fn settings_path() -> PathBuf {
 }
 
 /// Create a directory and return it, mapping errors.
-pub fn ensure_dir(path: &std::path::Path) -> Result<(), Error> {
-    std::fs::create_dir_all(path)?;
+pub fn ensure_dir(path: &Path) -> Result<(), Error> {
+    fs::create_dir_all(path)?;
     Ok(())
 }

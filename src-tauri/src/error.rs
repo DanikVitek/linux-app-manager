@@ -1,15 +1,18 @@
 //! Error type shared by all backend modules.
 
+use core::result;
+use std::io;
+
 use api_types::CommandError;
 use thiserror::Error;
 
-pub type Result<T> = core::result::Result<T, Error>;
+pub type Result<T> = result::Result<T, Error>;
 
 /// Errors produced while managing applications.
 #[derive(Debug, Error)]
 pub enum Error {
     #[error("i/o error: {0}")]
-    Io(#[from] std::io::Error),
+    Io(#[from] io::Error),
     #[error("invalid desktop entry: {0}")]
     Desktop(Box<str>),
     #[error("invalid bundle: {0}")]

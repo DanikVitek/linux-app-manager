@@ -1,5 +1,7 @@
 //! Application listing, editing, and desktop integration commands.
 
+use std::fs;
+use std::os::unix::fs as unix_fs;
 use std::path::{
     Path,
     PathBuf,
@@ -462,7 +464,7 @@ pub(crate) fn update_in_root(
             // dangling symlink (target missing), while never clobbering a live binary/symlink.
             let is_dangling_bin = new_bin_link.is_symlink() && !new_bin_link.exists();
             let replaced_dangling_target = is_dangling_bin
-                .then(|| std::fs::read_link(&new_bin_link).ok())
+                .then(|| fs::read_link(&new_bin_link).ok())
                 .flatten();
             let can_move_bin = old_bin_link != new_bin_link && !new_bin_link.exists();
             let final_bin_link = if can_move_bin {
@@ -472,29 +474,29 @@ pub(crate) fn update_in_root(
             };
 
             let original_desktop_contents = (!renaming)
-                .then(|| std::fs::read(&target_desktop_path).ok())
+                .then(|| fs::read(&target_desktop_path).ok())
                 .flatten();
 
             if can_move_payload {
-                std::fs::rename(&old_payload_dir, &final_payload_dir)?;
+                fs::rename(&old_payload_dir, &final_payload_dir)?;
             }
 
             let mut appimage_renamed = false;
             let migrate_result = (|| -> Result<(), Error> {
                 if can_rename_appimage {
-                    std::fs::rename(&executable_after_payload, &final_executable)?;
+                    fs::rename(&executable_after_payload, &final_executable)?;
                     appimage_renamed = true;
                 }
 
                 paths::ensure_dir(&bin_dir)?;
                 if can_move_bin {
                     if final_bin_link.is_symlink() {
-                        std::fs::remove_file(&final_bin_link)?;
+                        fs::remove_file(&final_bin_link)?;
                     }
-                    std::os::unix::fs::symlink(&final_executable, &final_bin_link)?;
+                    unix_fs::symlink(&final_executable, &final_bin_link)?;
                 } else if (can_move_payload || appimage_renamed) && final_bin_link.is_symlink() {
-                    let _ = std::fs::remove_file(&final_bin_link);
-                    std::os::unix::fs::symlink(&final_executable, &final_bin_link)?;
+                    let _ = fs::remove_file(&final_bin_link);
+                    unix_fs::symlink(&final_executable, &final_bin_link)?;
                 }
 
                 let bin_str = final_bin_link.display().to_string();
@@ -525,7 +527,7 @@ pub(crate) fn update_in_root(
                     }
                 }
 
-                std::fs::write(&target_desktop_path, file.render())?;
+                fs::write(&target_desktop_path, file.render())?;
 
                 m.id = Arc::clone(&target_id);
                 m.payload_dir = final_payload_dir.clone();
@@ -538,24 +540,24 @@ pub(crate) fn update_in_root(
 
             if let Err(err) = migrate_result {
                 if renaming && target_desktop_path != old_desktop_path {
-                    let _ = std::fs::remove_file(&target_desktop_path);
+                    let _ = fs::remove_file(&target_desktop_path);
                 } else if let Some(original) = original_desktop_contents {
-                    let _ = std::fs::write(&target_desktop_path, original);
+                    let _ = fs::write(&target_desktop_path, original);
                 }
                 if can_move_bin {
-                    let _ = std::fs::remove_file(&final_bin_link);
+                    let _ = fs::remove_file(&final_bin_link);
                     if let Some(dangling_target) = replaced_dangling_target {
-                        let _ = std::os::unix::fs::symlink(dangling_target, &final_bin_link);
+                        let _ = unix_fs::symlink(dangling_target, &final_bin_link);
                     }
                 } else if (can_move_payload || appimage_renamed) && old_bin_link.is_symlink() {
-                    let _ = std::fs::remove_file(&old_bin_link);
-                    let _ = std::os::unix::fs::symlink(&old_executable, &old_bin_link);
+                    let _ = fs::remove_file(&old_bin_link);
+                    let _ = unix_fs::symlink(&old_executable, &old_bin_link);
                 }
                 if appimage_renamed {
-                    let _ = std::fs::rename(&final_executable, &executable_after_payload);
+                    let _ = fs::rename(&final_executable, &executable_after_payload);
                 }
                 if can_move_payload {
-                    let _ = std::fs::rename(&final_payload_dir, &old_payload_dir);
+                    let _ = fs::rename(&final_payload_dir, &old_payload_dir);
                 }
                 return Err(err);
             }
@@ -565,15 +567,15 @@ pub(crate) fn update_in_root(
                 && old_bin_link.starts_with(&bin_dir)
                 && (old_bin_link.is_symlink() || old_bin_link.is_file())
             {
-                let _ = std::fs::remove_file(&old_bin_link);
+                let _ = fs::remove_file(&old_bin_link);
             }
             if old_desktop_path != target_desktop_path
                 && old_desktop_path.starts_with(&applications_dir)
             {
-                let _ = std::fs::remove_file(&old_desktop_path);
+                let _ = fs::remove_file(&old_desktop_path);
             }
         } else {
-            std::fs::write(&target_desktop_path, file.render())?;
+            fs::write(&target_desktop_path, file.render())?;
             m.desktop_file = target_desktop_path.clone();
             m.write()?;
         }
@@ -581,7 +583,7 @@ pub(crate) fn update_in_root(
         let hicolor_dir = paths::hicolor_dir();
         for old_icon in obsolete_icons {
             if old_icon.starts_with(&hicolor_dir) && old_icon.is_file() {
-                let _ = std::fs::remove_file(old_icon);
+                let _ = fs::remove_file(old_icon);
             }
         }
 
@@ -622,13 +624,13 @@ pub(crate) fn update_in_root(
     }
 
     // Unmanaged desktop entry: write to user applications dir (either in-place/rename or override).
-    std::fs::write(&target_desktop_path, file.render())?;
+    fs::write(&target_desktop_path, file.render())?;
     if renaming
         && let Some(old_path) = existing_desktop_path
         && old_path != target_desktop_path
         && old_path.starts_with(&applications_dir)
     {
-        let _ = std::fs::remove_file(old_path);
+        let _ = fs::remove_file(old_path);
     }
     registry::update_desktop_database(&applications_dir);
 
@@ -766,6 +768,12 @@ pub fn locations() -> Vec<(Arc<str>, Arc<str>)> {
 
 #[cfg(test)]
 mod tests {
+    use std::fs::{
+        File,
+        Permissions,
+    };
+    use std::os::unix::fs::PermissionsExt as _;
+
     use api_types::{
         InstallOptions,
         InstallRequest,
@@ -775,17 +783,15 @@ mod tests {
     use super::*;
 
     fn make_godot_archive(root: &Path) -> PathBuf {
-        use std::os::unix::fs::PermissionsExt as _;
-
         let bundle = root.join("bundle");
-        std::fs::create_dir_all(&bundle).unwrap();
+        fs::create_dir_all(&bundle).unwrap();
         let exe = bundle.join("Godot_v4.4.1-stable_linux.x86_64");
-        std::fs::write(&exe, b"\x7fELF\x02\x01\x01\x00godot").unwrap();
-        std::fs::set_permissions(&exe, std::fs::Permissions::from_mode(0o755)).unwrap();
+        fs::write(&exe, b"\x7fELF\x02\x01\x01\x00godot").unwrap();
+        fs::set_permissions(&exe, Permissions::from_mode(0o755)).unwrap();
 
         let archive_path = root.join("Godot_v4.4.1-stable_linux.x86_64.tar.gz");
         {
-            let file = std::fs::File::create(&archive_path).unwrap();
+            let file = File::create(&archive_path).unwrap();
             let encoder = flate2::write::GzEncoder::new(file, flate2::Compression::default());
             let mut builder = tar::Builder::new(encoder);
             builder.append_dir_all("Godot", &bundle).unwrap();
@@ -802,7 +808,7 @@ mod tests {
         let data = home.join(".local/share");
         let config = home.join(".config");
         let cache = home.join(".cache");
-        std::fs::create_dir_all(&data).unwrap();
+        fs::create_dir_all(&data).unwrap();
         let archive = make_godot_archive(root);
         let install_root = home.join(".local/opt");
 
@@ -886,7 +892,7 @@ mod tests {
                     data.join("applications/godot.desktop")
                 );
 
-                let desktop_text = std::fs::read_to_string(&manifest.desktop_file).unwrap();
+                let desktop_text = fs::read_to_string(&manifest.desktop_file).unwrap();
                 assert!(desktop_text.contains("Name=Godot Engine"));
                 assert!(desktop_text.contains("GenericName=Game Engine"));
                 assert!(desktop_text.contains("Categories=Development;IDE;"));
@@ -909,14 +915,14 @@ mod tests {
         let bin = home.join(".local/bin");
         let config = home.join(".config");
         let cache = home.join(".cache");
-        std::fs::create_dir_all(&data).unwrap();
-        std::fs::create_dir_all(&bin).unwrap();
+        fs::create_dir_all(&data).unwrap();
+        fs::create_dir_all(&bin).unwrap();
         let archive = make_godot_archive(root);
         let install_root = home.join(".local/opt");
 
         // Pre-existing user binary/wrapper at ~/.local/bin/godot.
         let existing_bin = bin.join("godot");
-        std::fs::write(&existing_bin, b"#!/bin/sh\necho user-godot\n").unwrap();
+        fs::write(&existing_bin, b"#!/bin/sh\necho user-godot\n").unwrap();
 
         let home_s = home.to_str().unwrap().to_owned();
         let data_s = data.to_str().unwrap().to_owned();
@@ -964,7 +970,7 @@ mod tests {
                 );
                 // Pre-existing user binary is preserved untouched.
                 assert_eq!(
-                    std::fs::read_to_string(&existing_bin).unwrap(),
+                    fs::read_to_string(&existing_bin).unwrap(),
                     "#!/bin/sh\necho user-godot\n"
                 );
 
@@ -973,7 +979,7 @@ mod tests {
                 assert_eq!(manifest.bin_link, bin.join(old_id.as_ref()));
                 assert!(manifest.bin_link.is_symlink());
                 assert_eq!(
-                    std::fs::read_link(&manifest.bin_link).unwrap(),
+                    fs::read_link(&manifest.bin_link).unwrap(),
                     manifest.executable
                 );
                 assert!(manifest.executable.is_file());
@@ -994,14 +1000,14 @@ mod tests {
         let bin = home.join(".local/bin");
         let config = home.join(".config");
         let cache = home.join(".cache");
-        std::fs::create_dir_all(&data).unwrap();
-        std::fs::create_dir_all(&bin).unwrap();
+        fs::create_dir_all(&data).unwrap();
+        fs::create_dir_all(&bin).unwrap();
         let archive = make_godot_archive(root);
         let install_root = home.join(".local/opt");
 
         // Pre-existing dangling symlink at ~/.local/bin/godot pointing to a removed binary.
         let dangling_bin = bin.join("godot");
-        std::os::unix::fs::symlink(root.join("nonexistent-godot"), &dangling_bin).unwrap();
+        unix_fs::symlink(root.join("nonexistent-godot"), &dangling_bin).unwrap();
         assert!(dangling_bin.is_symlink());
         assert!(!dangling_bin.exists());
 
@@ -1047,7 +1053,7 @@ mod tests {
                 assert!(manifest.bin_link.is_symlink());
                 assert!(manifest.bin_link.exists());
                 assert_eq!(
-                    std::fs::read_link(&manifest.bin_link).unwrap(),
+                    fs::read_link(&manifest.bin_link).unwrap(),
                     manifest.executable
                 );
                 assert!(!bin.join(old_id.as_ref()).exists());
@@ -1062,11 +1068,11 @@ mod tests {
         let home = root.join("home");
         let data = home.join(".local/share");
         let apps_dir = data.join("applications");
-        std::fs::create_dir_all(&apps_dir).unwrap();
+        fs::create_dir_all(&apps_dir).unwrap();
         let install_root = home.join(".local/opt");
 
         let old_desktop = apps_dir.join("messy-name-123.desktop");
-        std::fs::write(
+        fs::write(
             &old_desktop,
             "[Desktop Entry]\nType=Application\nName=Messy\nExec=/usr/bin/true\n",
         )
@@ -1110,17 +1116,17 @@ mod tests {
         let home = root.join("home");
         let data = home.join(".local/share");
         let apps_dir = data.join("applications");
-        std::fs::create_dir_all(&apps_dir).unwrap();
+        fs::create_dir_all(&apps_dir).unwrap();
         let install_root = home.join(".local/opt");
 
         let first = apps_dir.join("first.desktop");
         let second = apps_dir.join("second.desktop");
-        std::fs::write(
+        fs::write(
             &first,
             "[Desktop Entry]\nType=Application\nName=First\nExec=/usr/bin/true\n",
         )
         .unwrap();
-        std::fs::write(
+        fs::write(
             &second,
             "[Desktop Entry]\nType=Application\nName=Second\nExec=/usr/bin/true\n",
         )
@@ -1160,14 +1166,14 @@ mod tests {
         let bin = home.join(".local/bin");
         let config = home.join(".config");
         let cache = home.join(".cache");
-        std::fs::create_dir_all(&data).unwrap();
-        std::fs::create_dir_all(&bin).unwrap();
+        fs::create_dir_all(&data).unwrap();
+        fs::create_dir_all(&bin).unwrap();
         let archive = make_godot_archive(root);
         let install_root = home.join(".local/opt");
 
         // Block ~/.local/bin/godot initially so desktop rename keeps the old bin link.
         let blocking_bin = bin.join("godot");
-        std::fs::write(&blocking_bin, b"#!/bin/sh\necho blocker\n").unwrap();
+        fs::write(&blocking_bin, b"#!/bin/sh\necho blocker\n").unwrap();
 
         let home_s = home.to_str().unwrap().to_owned();
         let data_s = data.to_str().unwrap().to_owned();
@@ -1210,7 +1216,7 @@ mod tests {
                 );
 
                 // User removes the old blocker, then manually requests renaming the binary.
-                std::fs::remove_file(&blocking_bin).unwrap();
+                fs::remove_file(&blocking_bin).unwrap();
 
                 let (synced, _) = update_in_root(
                     &install_root,
@@ -1239,10 +1245,10 @@ mod tests {
                 let manifest = registry::find(&install_root, "godot").unwrap();
                 assert_eq!(manifest.bin_link, expected_bin);
                 assert_eq!(
-                    std::fs::read_link(&manifest.bin_link).unwrap(),
+                    fs::read_link(&manifest.bin_link).unwrap(),
                     manifest.executable
                 );
-                let desktop_text = std::fs::read_to_string(&manifest.desktop_file).unwrap();
+                let desktop_text = fs::read_to_string(&manifest.desktop_file).unwrap();
                 assert!(desktop_text.contains(&expected_bin.display().to_string()));
                 assert!(!desktop_text.contains(old_id.as_ref()));
             },
@@ -1258,13 +1264,13 @@ mod tests {
         let bin = home.join(".local/bin");
         let config = home.join(".config");
         let cache = home.join(".cache");
-        std::fs::create_dir_all(&data).unwrap();
-        std::fs::create_dir_all(&bin).unwrap();
+        fs::create_dir_all(&data).unwrap();
+        fs::create_dir_all(&bin).unwrap();
         let archive = make_godot_archive(root);
         let install_root = home.join(".local/opt");
 
         let blocking_bin = bin.join("godot");
-        std::fs::write(&blocking_bin, b"#!/bin/sh\necho blocker\n").unwrap();
+        fs::write(&blocking_bin, b"#!/bin/sh\necho blocker\n").unwrap();
 
         let home_s = home.to_str().unwrap().to_owned();
         let data_s = data.to_str().unwrap().to_owned();
@@ -1315,7 +1321,7 @@ mod tests {
                 assert!(data.join("applications/godot.desktop").is_file());
                 assert!(bin.join(old_id.as_ref()).is_symlink());
                 assert_eq!(
-                    std::fs::read_to_string(&blocking_bin).unwrap(),
+                    fs::read_to_string(&blocking_bin).unwrap(),
                     "#!/bin/sh\necho blocker\n"
                 );
             },
@@ -1331,13 +1337,13 @@ mod tests {
         let bin = home.join(".local/bin");
         let config = home.join(".config");
         let cache = home.join(".cache");
-        std::fs::create_dir_all(&data).unwrap();
-        std::fs::create_dir_all(&bin).unwrap();
+        fs::create_dir_all(&data).unwrap();
+        fs::create_dir_all(&bin).unwrap();
         let archive = make_godot_archive(root);
         let install_root = home.join(".local/opt");
 
         let blocking_bin = bin.join("godot");
-        std::fs::write(&blocking_bin, b"#!/bin/sh\necho blocker\n").unwrap();
+        fs::write(&blocking_bin, b"#!/bin/sh\necho blocker\n").unwrap();
 
         let home_s = home.to_str().unwrap().to_owned();
         let data_s = data.to_str().unwrap().to_owned();
@@ -1375,8 +1381,8 @@ mod tests {
                 .unwrap();
 
                 // Replace live blocker with a dangling symlink.
-                std::fs::remove_file(&blocking_bin).unwrap();
-                std::os::unix::fs::symlink(root.join("gone-godot"), &blocking_bin).unwrap();
+                fs::remove_file(&blocking_bin).unwrap();
+                unix_fs::symlink(root.join("gone-godot"), &blocking_bin).unwrap();
                 assert!(blocking_bin.is_symlink() && !blocking_bin.exists());
 
                 let (synced, _) = update_in_root(
@@ -1407,11 +1413,11 @@ mod tests {
         let home = root.join("home");
         let data = home.join(".local/share");
         let apps_dir = data.join("applications");
-        std::fs::create_dir_all(&apps_dir).unwrap();
+        fs::create_dir_all(&apps_dir).unwrap();
         let install_root = home.join(".local/opt");
 
         let desktop = apps_dir.join("plain.desktop");
-        std::fs::write(
+        fs::write(
             &desktop,
             "[Desktop Entry]\nType=Application\nName=Plain\nExec=/usr/bin/true\n",
         )

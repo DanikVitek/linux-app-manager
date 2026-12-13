@@ -4,7 +4,12 @@ use std::path::{
     Path,
     PathBuf,
 };
+use std::process::Command;
 use std::sync::Arc;
+use std::{
+    fs,
+    io,
+};
 
 use api_types::IndexSet;
 use serde::{
@@ -54,20 +59,20 @@ impl Manifest {
     pub fn write(&self) -> Result<(), Error> {
         let path = Self::path_in(&self.payload_dir);
         let contents = serde_json::to_string_pretty(self)?;
-        std::fs::write(path, contents)?;
+        fs::write(path, contents)?;
         Ok(())
     }
 
     /// Read a manifest from a payload directory.
     pub fn read(payload_dir: &Path) -> Result<Self, Error> {
-        let contents = std::fs::read_to_string(Self::path_in(payload_dir))?;
+        let contents = fs::read_to_string(Self::path_in(payload_dir))?;
         Ok(serde_json::from_str(&contents)?)
     }
 }
 
 /// All managed installations under `install_root`.
 pub fn list(install_root: &Path) -> Vec<Manifest> {
-    let Ok(entries) = std::fs::read_dir(install_root) else {
+    let Ok(entries) = fs::read_dir(install_root) else {
         return Vec::new();
     };
     let mut manifests: Vec<Manifest> = entries
@@ -102,16 +107,16 @@ pub fn remove(manifest: &Manifest, install_root: &Path) -> Result<(), Error> {
         update_desktop_database(parent);
     }
     if manifest.payload_dir.starts_with(install_root) && manifest.payload_dir.exists() {
-        std::fs::remove_dir_all(&manifest.payload_dir)?;
+        fs::remove_dir_all(&manifest.payload_dir)?;
     }
     Ok(())
 }
 
 fn remove_under(path: &Path, root: &Path) -> Result<(), Error> {
     if path.starts_with(root) && (path.is_file() || path.is_symlink()) {
-        match std::fs::remove_file(path) {
+        match fs::remove_file(path) {
             Ok(()) => Ok(()),
-            Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(()),
+            Err(err) if err.kind() == io::ErrorKind::NotFound => Ok(()),
             Err(err) => Err(err.into()),
         }
     } else {
@@ -122,7 +127,7 @@ fn remove_under(path: &Path, root: &Path) -> Result<(), Error> {
 /// Best-effort refresh of the desktop entry database.
 pub fn update_desktop_database(applications_dir: &Path) {
     if which::which("update-desktop-database").is_ok() {
-        let _ = std::process::Command::new("update-desktop-database")
+        let _ = Command::new("update-desktop-database")
             .arg(applications_dir)
             .output();
     }

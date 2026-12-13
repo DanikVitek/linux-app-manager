@@ -1,5 +1,6 @@
 //! Command-line argument parsing for standalone bundle installation.
 
+use std::env;
 use std::path::Path;
 
 /// Parse command-line arguments (excluding `argv[0]`) for an install target path.
@@ -78,8 +79,8 @@ pub fn resolve_cli_path(raw: Box<str>, cwd: Option<&Path>) -> Box<str> {
 
 /// Parse and resolve the launch install target from the current process arguments.
 pub fn launch_install_target_from_env() -> Option<Box<str>> {
-    let raw = parse_launch_install_target(std::env::args().skip(1))?;
-    let cwd = std::env::current_dir().ok();
+    let raw = parse_launch_install_target(env::args().skip(1))?;
+    let cwd = env::current_dir().ok();
     Some(resolve_cli_path(raw, cwd.as_deref()))
 }
 

@@ -1,5 +1,7 @@
 //! Minimal parser for the freedesktop.org desktop entry format.
 
+use core::hash::Hash;
+use core::ops::Range;
 use std::collections::BTreeMap;
 use std::path::{
     Path,
@@ -217,7 +219,7 @@ fn is_true(value: Option<&str>) -> bool {
 /// Split a semicolon-separated desktop value into a deduplicated, insertion-ordered set.
 pub fn list_value<S>(value: Option<&str>) -> IndexSet<S>
 where
-    S: for<'a> From<&'a str> + Eq + core::hash::Hash,
+    S: for<'a> From<&'a str> + Eq + Hash,
 {
     let parts = value.unwrap_or_default();
     let mut out: IndexSet<S> = IndexSet::new();
@@ -274,7 +276,7 @@ pub(crate) fn escape_value(value: &str) -> String {
 }
 
 /// Tokenize an `Exec` value, returning byte spans and unquoted tokens.
-pub fn exec_tokens(exec: &str) -> Vec<(core::ops::Range<usize>, String)> {
+pub fn exec_tokens(exec: &str) -> Vec<(Range<usize>, String)> {
     let mut tokens = Vec::new();
     let mut chars = exec.char_indices().peekable();
     while let Some(&(start, ch)) = chars.peek() {
