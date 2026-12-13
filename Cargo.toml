@@ -18,18 +18,23 @@ csr = ["leptos/csr"]
 hydrate = ["leptos/hydrate"]
 ssr = [
     "leptos/ssr",
+    "leptos-use-signal-debounce-throttle/ssr",
     "server_fn/ssr",
+    "dep:any_spawner",
     "dep:hashbrown",
+    "dep:hydration_context",
     "dep:lam-backend",
     "dep:tokio",
 ]
 
 [dependencies]
+any_spawner = { workspace = true, features = ["tokio"], optional = true }
 api-types = { workspace = true }
 bytes = { workspace = true }
 futures = { workspace = true }
 hashbrown = { workspace = true, optional = true }
 http = { workspace = true }
+hydration_context = { workspace = true, optional = true }
 indexmap = { workspace = true }
 lam-backend = { workspace = true, optional = true }
 leptos = { workspace = true }
@@ -68,6 +73,7 @@ api-types = { path = "crates/api-types" }
 lam-backend = { path = "crates/backend" }
 linux-app-manager-ui = { path = "." }
 
+any_spawner = "0.3.0"
 base64 = "0.23.1"
 bytes = "1.12.2"
 ciborium = "0.2.2"
@@ -76,6 +82,7 @@ flate2 = "1.1.11"
 futures = "0.3.34"
 hashbrown = "0.17.2"
 http = "1.6.0"
+hydration_context = "0.3.2"
 imagesize = "0.15.0"
 indexmap = "2.15.0"
 js-sys = "0.3.107"

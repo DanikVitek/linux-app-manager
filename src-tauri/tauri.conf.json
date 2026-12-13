@@ -4,8 +4,7 @@
   "version": "0.1.0",
   "identifier": "me.danikvitek.linux-app-manager",
   "build": {
-    "beforeDevCommand": "RUSTFLAGS=\"--cfg erase_components\" trunk serve",
-    "devUrl": "http://localhost:1420",
+    "beforeDevCommand": "trunk build",
     "beforeBuildCommand": "trunk build --release --cargo-profile wasm-release",
     "frontendDist": "../dist"
   },
@@ -14,6 +13,7 @@
     "windows": [
       {
         "title": "Linux App Manager",
+        "url": "lam://localhost/",
         "width": 1100,
         "height": 720,
         "minWidth": 720,

@@ -70,7 +70,7 @@ args = [
   "--package",
   "linux-app-manager-ui",
   "--features",
-  "csr",
+  "hydrate",
   "--",
   "-D",
   "warnings",

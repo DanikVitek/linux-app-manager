@@ -184,7 +184,12 @@ pub fn InstallDialog(
     };
 
     if let Some(initial) = initial_source {
-        run_inspect(InstallSource::File(initial));
+        let pending = StoredValue::new(Some(initial));
+        Effect::new(move |_| {
+            if let Some(path) = pending.write_value().take() {
+                run_inspect(InstallSource::File(path));
+            }
+        });
     }
 
     let pick_file = move |_| {

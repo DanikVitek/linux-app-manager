@@ -5,8 +5,9 @@
 Desktop application for managing Linux applications (AppImages, archive bundles, `.desktop` entries, and read-only system packages).
 
 - **Workspace members** (Rust edition 2024):
-  - `src/` (`linux-app-manager-ui`) — Leptos 0.8 CSR WebAssembly frontend bundled by Trunk.
-  - `src-tauri/` (`linux-app-manager`) — Tauri v2 native backend.
+  - `src/` (`linux-app-manager-ui`) — Leptos 0.8 SSR + Hydrated frontend (lib + bin; `ssr` feature on native, `hydrate` feature bundled to WebAssembly by Trunk; `csr` feature kept available for standalone browser debugging).
+  - `crates/backend/` (`lam-backend`) — Pure native Linux backend (no Tauri dependency): desktop/XDG/MIME/icon management, bundle extraction/install, settings, CLI parsing, `AppState`, and the `HostActions` trait for desktop GUI callbacks.
+  - `src-tauri/` (`linux-app-manager`) — Thin Tauri v2 desktop host: implements `HostActions`, exposes the single binary IPC dispatcher `leptos_server_fn`, and serves SSR HTML + static Trunk assets over the `lam://localhost/` custom URI scheme (`register_asynchronous_uri_scheme_protocol`) with no open TCP port.
   - `crates/api-types/` (`api-types`) — Plain-data IPC DTOs and sanitizers shared by native and `wasm32` targets.
 - **Standard XDG per-user layout** (honour `XDG_DATA_HOME`, `XDG_CONFIG_HOME`, `XDG_CACHE_HOME`, `XDG_DATA_DIRS`, `XDG_CONFIG_DIRS`, `XDG_CURRENT_DESKTOP`):
   - `~/.local/opt/<id>/` — managed payload + `manifest.json`
@@ -61,12 +62,19 @@ Desktop application for managing Linux applications (AppImages, archive bundles,
   - Multi-step file/directory/symlink moves must roll back cleanly on error (never delete an existing `.desktop` file when not renaming it).
   - Decouple `.desktop` rename from pre-existing live `~/.local/bin/<id>` / `~/.local/opt/<id>` unless the user explicitly requests `rename_binary`; replace dangling bin symlinks (`is_symlink() && !exists()`) with rollback restoration.
   - Propagate actual removal errors during uninstall and invalidate `AppState::icon_cache` on install, update, and uninstall.
-- **Structured IPC errors**: Backend commands return `CommandError { code, message }`; frontend `js_error` decodes it so the UI shows clean messages rather than raw debug/JS object representations.
+- **Server functions & binary IPC (`src/server_fns.rs`, `src/server_transport.rs`)**:
+  - All frontend-to-backend calls are typed Leptos `#[server(input = Cbor, output = Cbor, client = TauriClient, server = TauriServer)]` functions (binary CBOR codec; self-describing so adjacently tagged enums like `InstallSource` serialize cleanly).
+  - `TauriClient` sends raw binary `Uint8Array` payloads + metadata headers (`x-server-fn-path`, `x-server-fn-method`, `x-server-fn-query`) over `window.__TAURI__.core.invoke("leptos_server_fn", ...)` and unpacks `[status_be_u16, ...body]` frames; `TauriServer` dispatches through `server_fn`'s `inventory` registry inside a Leptos `Owner` with `AppState` and `HostActions` in context.
+  - Backend errors propagate through `ServerFnError`; extract clean user-facing messages with `server_fns::error_message`.
 
 ## Frontend / UI Requirements
 
+- **SSR, hydration & resources (`src/ssr.rs`)**:
+  - `ssr::render_document` renders `<App/>` asynchronously in-process inside `SsrSharedContext`, resolving initial `OnceResource`/`Resource` loads (`boot`, `apps`, `locations`) and injecting both the rendered `<body>` markup and serialized `__RESOLVED_RESOURCES` script into Trunk's built `index.html` shell so `hydrate_body(App)` hydrates synchronously with zero initial IPC roundtrips.
+  - Never call `spawn_local` synchronously during component setup (it panics on SSR without a Tokio `LocalSet`); run client-only startup side effects inside `Effect::new`.
+  - Wrap initial resource loading in `<Transition>` (rather than `<Suspense>`) so subsequent `apps.refetch()` / `locations.refetch()` calls keep the live UI mounted while updating in place.
 - **Immediate reactivity after every system change**:
-  - Any operation that mutates system state (install, replace, edit, rename `.desktop`/binary, uninstall, save settings, set default MIME handler) must immediately reflect in the UI without manual refresh.
+  - Any operation that mutates system state (install, replace, edit, rename `.desktop`/binary, uninstall, save settings, set default MIME handler) must immediately reflect in the UI without manual refresh (optimistically mutate `apps: AppsResource` via `.update(...)` and call `.refetch()`).
   - Derive `DetailsPanel` state from `selected_id` + `apps` rather than holding a stale `AppInfo` snapshot.
   - Key `<For>` rows so in-place edits (without ID changes), additions, removals, and empty states all re-render cleanly without cloning large payloads (e.g. hash displayed row fields into a fingerprint paired with `Arc::clone(&app.id)` rather than cloning base64 icons); clear stale category filters when a category disappears.
 - **Reactivity, cloning & view construction**:
