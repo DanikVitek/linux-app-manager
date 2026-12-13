@@ -10,7 +10,6 @@ use std::sync::Arc;
 
 use api_types::{
     AppInfo,
-    AppSource,
     Category,
     Settings,
     StandardCategory,
@@ -32,9 +31,9 @@ use crate::components::settings_panel::SettingsPanel;
 use crate::components::system_packages::SystemPackages;
 use crate::format;
 use crate::i18n::{
+    self,
+    Catalog,
     Locale,
-    standard_category_label,
-    t,
 };
 use crate::server_fns::{
     self,
@@ -65,6 +64,17 @@ enum Section {
     Managed,
     System,
     Settings,
+}
+
+impl Section {
+    const fn label(self, t: &'static Catalog) -> &'static str {
+        match self {
+            Self::Installed => t.nav.installed,
+            Self::Managed => t.nav.managed,
+            Self::System => t.nav.system,
+            Self::Settings => t.nav.settings,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -98,10 +108,10 @@ fn with_apps<R>(apps: AppsResource, f: impl FnOnce(&[Arc<AppInfo>]) -> R) -> R {
 fn MainApp(
     apps: AppsResource,
     settings: RwSignal<Settings>,
-    locale: RwSignal<Locale>,
     locations: LocationsResource,
     error: RwSignal<Option<String>>,
 ) -> impl IntoView {
+    let locale = i18n::use_locale();
     let query = RwSignal::new(String::new());
     let debounced_query: Signal<String> = signal_debounced(query, SEARCH_DEBOUNCE_MS);
     let section = RwSignal::new(Section::Installed);
@@ -314,7 +324,7 @@ fn MainApp(
         }
     });
 
-    let nav_button = move |target: Section, key: &'static str| {
+    let nav_button = move |target: Section| {
         view! {
             <button
                 class="nav-item"
@@ -326,7 +336,7 @@ fn MainApp(
                     }
                 }
             >
-                {move || t(locale.get(), key)}
+                {move || target.label(locale.get().t())}
             </button>
         }
     };
@@ -339,27 +349,25 @@ fn MainApp(
                 <div class="brand">
                     <img class="brand-logo" src="icon.svg" alt="" width="40" height="40" />
                     <div>
-                        <h1>{move || t(locale.get(), "app.title")}</h1>
-                        <p>{move || t(locale.get(), "app.subtitle")}</p>
+                        <h1>{move || locale.get().t().app.title}</h1>
+                        <p>{move || locale.get().t().app.subtitle}</p>
                     </div>
                 </div>
 
                 <nav class="nav">
-                    {nav_button(Section::Installed, "nav.installed")}
-                    {nav_button(Section::Managed, "nav.managed")}
-                    {nav_button(Section::System, "nav.system")}
-                    {nav_button(Section::Settings, "nav.settings")}
+                    {nav_button(Section::Installed)} {nav_button(Section::Managed)}
+                    {nav_button(Section::System)} {nav_button(Section::Settings)}
                 </nav>
 
                 <div class="categories">
-                    <h2>{move || t(locale.get(), "nav.categories")}</h2>
+                    <h2>{move || locale.get().t().nav.categories}</h2>
                     <Show when=show_list>
                         <button
                             class="chip"
                             class:active=move || category_filter.get().is_none()
                             on:click=move |_| category_filter.set(None)
                         >
-                            {move || t(locale.get(), "category.all")}
+                            {move || locale.get().t().category.all}
                         </button>
                         <For
                             each=move || category_options.get()
@@ -375,7 +383,7 @@ fn MainApp(
                                     category_filter.set(Some(Category::Standard(category)));
                                 }
                             >
-                                {move || standard_category_label(locale.get(), category)}
+                                {move || locale.get().t().standard_category(category)}
                             </button>
                         </For>
                         <Show when=move || extra_category_options.with(|it| !it.is_empty())>
@@ -391,7 +399,7 @@ fn MainApp(
                                     extra_categories_open.update(|open| *open = !*open);
                                 }
                             >
-                                <span>{move || t(locale.get(), "category.more")}</span>
+                                <span>{move || locale.get().t().category.more}</span>
                                 <span class="chip-toggle-meta">
                                     <span>
                                         {move || extra_category_options.with(|it| it.len())}
@@ -428,7 +436,7 @@ fn MainApp(
                                         type="search"
                                         class="extra-categories-search"
                                         placeholder=move || {
-                                            t(locale.get(), "category.filterPlaceholder")
+                                            locale.get().t().category.filter_placeholder
                                         }
                                         prop:value=move || extra_category_query.get()
                                         on:input=move |event| {
@@ -461,7 +469,7 @@ fn MainApp(
                 </div>
 
                 <button class="install-button" on:click=move |_| install_open.set(true)>
-                    {move || t(locale.get(), "install.title")}
+                    {move || locale.get().t().install.title}
                 </button>
             </aside>
 
@@ -473,7 +481,7 @@ fn MainApp(
                                 view! {
                                     <input
                                         type="search"
-                                        placeholder=move || t(locale.get(), "search.placeholder")
+                                        placeholder=move || locale.get().t().search.placeholder
                                         prop:value=move || query.get()
                                         on:input=move |event| {
                                             query.set(event_target_value(&event));
@@ -481,7 +489,7 @@ fn MainApp(
                                     />
                                     <button on:click=move |_| {
                                         apps.refetch();
-                                    }>{move || t(locale.get(), "common.refresh")}</button>
+                                    }>{move || locale.get().t().common.refresh}</button>
                                 }
                             })
                     }}
@@ -492,7 +500,6 @@ fn MainApp(
                         active_view.get(),
                         ActiveView::Settings => view! {
                             <SettingsPanel
-                                locale=locale
                                 settings=settings
                                 locations=locations
                                 on_saved=on_settings_saved
@@ -500,7 +507,7 @@ fn MainApp(
                             />
                         },
                         ActiveView::System => view! {
-                            <SystemPackages locale=locale.read_only() set_error=error.write_only() />
+                            <SystemPackages set_error=error.write_only() />
                         },
                         ActiveView::List => view! {
                             <div class="app-groups">
@@ -508,7 +515,7 @@ fn MainApp(
                                     when=move || !grouped.with(BTreeMap::is_empty)
                                     fallback=move || {
                                         view! {
-                                            <p class="empty">{move || t(locale.get(), "list.empty")}</p>
+                                            <p class="empty">{move || locale.get().t().list.empty}</p>
                                         }
                                     }
                                 >
@@ -524,7 +531,7 @@ fn MainApp(
                                                 .map(|cat| {
                                                     view! {
                                                         <h2 class="group-title">
-                                                            {move || standard_category_label(locale.get(), cat)}
+                                                            {move || locale.get().t().standard_category(cat)}
                                                         </h2>
                                                     }
                                                 })}
@@ -538,11 +545,7 @@ fn MainApp(
                                                     key=|app| (Arc::clone(&app.id), row_fingerprint(app))
                                                     let(app)
                                                 >
-                                                    <AppRow
-                                                        app=app
-                                                        selected_id=selected_id
-                                                        locale=locale.read_only()
-                                                    />
+                                                    <AppRow app=app selected_id=selected_id />
                                                 </For>
                                             </div>
                                         </section>
@@ -560,7 +563,6 @@ fn MainApp(
                             view! {
                                 <DetailsPanel
                                     app=app
-                                    locale=locale.read_only()
                                     selected_id=selected_id
                                     busy_app=busy_app.read_only()
                                     setting_mime=setting_mime.read_only()
@@ -587,14 +589,9 @@ fn MainApp(
                     })
             }}
 
-            <InstallDialog open=install_open locale=locale.read_only() apps=apps />
+            <InstallDialog open=install_open apps=apps />
 
-            <EditAppDialog
-                target=edit_target
-                locale=locale.read_only()
-                apps=apps
-                selected_id=selected_id
-            />
+            <EditAppDialog target=edit_target apps=apps selected_id=selected_id />
         </div>
     }
 }
@@ -661,7 +658,7 @@ pub fn App() -> impl IntoView {
                     Locale::from_tag(tag)
                 };
                 let settings = RwSignal::new(boot_data.settings);
-                let locale = RwSignal::new(initial_locale);
+                let locale = i18n::provide_locale(initial_locale);
                 Effect::new(move |_| sync_document_lang(locale.get().tag()));
                 let launch_target = boot_data.launch_install_target;
                 let _ = apps.by_ref().await;
@@ -675,7 +672,6 @@ pub fn App() -> impl IntoView {
                                 <div class="standalone-shell">
                                     <InstallDialog
                                         open=standalone_open
-                                        locale=locale.read_only()
                                         apps=apps
                                         initial_source=target.clone()
                                         standalone=true
@@ -690,7 +686,6 @@ pub fn App() -> impl IntoView {
                                 <MainApp
                                     apps=apps
                                     settings=settings
-                                    locale=locale
                                     locations=locations
                                     error=error
                                 />
@@ -704,11 +699,8 @@ pub fn App() -> impl IntoView {
 }
 
 #[component]
-fn AppRow(
-    app: Arc<AppInfo>,
-    selected_id: RwSignal<Option<Arc<str>>>,
-    locale: ReadSignal<Locale>,
-) -> impl IntoView {
+fn AppRow(app: Arc<AppInfo>, selected_id: RwSignal<Option<Arc<str>>>) -> impl IntoView {
+    let locale = i18n::use_locale();
     let id = Arc::clone(&app.id);
     let name = Arc::clone(&app.name);
     let subtitle = app
@@ -742,7 +734,7 @@ fn AppRow(
                 {managed
                     .then(|| {
                         view! {
-                            <span class="badge">{move || t(locale.get(), "details.managed")}</span>
+                            <span class="badge">{move || locale.get().t().details.managed}</span>
                         }
                     })}
                 {version.map(|version| view! { <span class="badge muted">{version}</span> })}
@@ -754,7 +746,6 @@ fn AppRow(
 #[component]
 fn DetailsPanel(
     app: Arc<AppInfo>,
-    locale: ReadSignal<Locale>,
     selected_id: RwSignal<Option<Arc<str>>>,
     busy_app: ReadSignal<Option<Arc<str>>>,
     setting_mime: ReadSignal<Option<(Arc<str>, Arc<str>)>>,
@@ -763,6 +754,7 @@ fn DetailsPanel(
     on_set_default: Callback<(Arc<str>, Arc<str>)>,
     edit_target: RwSignal<Option<Arc<AppInfo>>>,
 ) -> impl IntoView {
+    let locale = i18n::use_locale();
     let app_for_edit = Arc::clone(&app);
     let id = Arc::clone(&app.id);
     let name = Arc::clone(&app.name);
@@ -802,7 +794,7 @@ fn DetailsPanel(
     let rename_bin_id = Arc::clone(&id);
 
     let mime_view = if app.mime_types.is_empty() {
-        Either::Left(view! { <p class="muted">{move || t(locale.get(), "details.noMime")}</p> })
+        Either::Left(view! { <p class="muted">{move || locale.get().t().details.no_mime}</p> })
     } else {
         Either::Right(
             app.mime_types
@@ -817,7 +809,7 @@ fn DetailsPanel(
                                 Either::Left(
                                     view! {
                                         <span class="badge">
-                                            {move || t(locale.get(), "details.isDefault")}
+                                            {move || locale.get().t().details.is_default}
                                         </span>
                                     },
                                 )
@@ -845,7 +837,7 @@ fn DetailsPanel(
                                                     .run((Arc::clone(&handler_id), Arc::clone(&handler_mime)));
                                             }
                                         >
-                                            {move || t(locale.get(), "details.setDefault")}
+                                            {move || locale.get().t().details.set_default}
                                         </button>
                                     },
                                 )
@@ -871,35 +863,35 @@ fn DetailsPanel(
             {comment.map(|comment| view! { <p class="muted">{comment}</p> })}
 
             <dl class="meta">
-                <dt>{move || t(locale.get(), "details.source")}</dt>
-                <dd>{move || t(locale.get(), source_key(source))}</dd>
-                <dt>{move || t(locale.get(), "details.version")}</dt>
+                <dt>{move || locale.get().t().details.source}</dt>
+                <dd>{move || locale.get().t().app_source(source)}</dd>
+                <dt>{move || locale.get().t().details.version}</dt>
                 <dd>
                     {match version {
                         Some(v) => Either::Left(v),
                         None => Either::Right("–"),
                     }}
                 </dd>
-                <dt>{move || t(locale.get(), "details.executable")}</dt>
+                <dt>{move || locale.get().t().details.executable}</dt>
                 <dd class="mono">
                     {match executable {
                         Some(e) => Either::Left(e),
                         None => Either::Right("–"),
                     }}
                 </dd>
-                <dt>{move || t(locale.get(), "details.desktopFile")}</dt>
+                <dt>{move || locale.get().t().details.desktop_file}</dt>
                 <dd class="mono">
                     {match desktop_file {
                         Some(p) => Either::Left(p),
                         None => Either::Right("–"),
                     }}
                 </dd>
-                <dt>{move || t(locale.get(), "details.categories")}</dt>
+                <dt>{move || locale.get().t().details.categories}</dt>
                 <dd>{categories}</dd>
             </dl>
 
             <div class="mime-list">
-                <h3>{move || t(locale.get(), "details.mime")}</h3>
+                <h3>{move || locale.get().t().details.mime}</h3>
                 {mime_view}
             </div>
 
@@ -908,7 +900,7 @@ fn DetailsPanel(
                     disabled=move || is_busy.get()
                     on:click=move |_| edit_target.set(Some(Arc::clone(&app_for_edit)))
                 >
-                    {move || t(locale.get(), "details.edit")}
+                    {move || locale.get().t().details.edit}
                 </button>
                 {mismatched_bin
                     .map(|arrow| {
@@ -918,7 +910,7 @@ fn DetailsPanel(
                                 disabled=move || is_busy.get()
                                 on:click=move |_| on_rename_binary.run(Arc::clone(&rename_bin_id))
                             >
-                                {move || t(locale.get(), "details.renameBinary")}
+                                {move || locale.get().t().details.rename_binary}
                             </button>
                         }
                     })}
@@ -930,21 +922,11 @@ fn DetailsPanel(
                                 disabled=move || is_busy.get()
                                 on:click=move |_| on_uninstall.run(Arc::clone(&uninstall_id))
                             >
-                                {move || t(locale.get(), "details.uninstall")}
+                                {move || locale.get().t().details.uninstall}
                             </button>
                         }
                     })}
             </div>
         </aside>
-    }
-}
-
-fn source_key(source: AppSource) -> &'static str {
-    match source {
-        AppSource::DesktopEntry => "source.desktopEntry",
-        AppSource::ManagedAppImage => "source.managedAppImage",
-        AppSource::ManagedArchive => "source.managedArchive",
-        AppSource::SystemPackage => "source.systemPackage",
-        AppSource::Flatpak => "source.flatpak",
     }
 }

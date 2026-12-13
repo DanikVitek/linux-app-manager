@@ -681,6 +681,21 @@ pub struct SystemIntegrationStatus {
     pub resolved_exec: Arc<str>,
 }
 
+/// Well-known per-user XDG integration directory displayed in Settings.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum LocationKind {
+    Applications,
+    Binaries,
+    Icons,
+}
+
+/// Resolved path for a well-known XDG integration location.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LocationEntry {
+    pub kind: LocationKind,
+    pub path: Arc<str>,
+}
+
 /// Error returned across the IPC boundary.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]

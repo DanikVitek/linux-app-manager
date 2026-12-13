@@ -13,6 +13,8 @@ use api_types::{
     AppSource,
     Category,
     IndexSet,
+    LocationEntry,
+    LocationKind,
     Settings,
     UpdateAppRequest,
     sanitize_category,
@@ -742,20 +744,20 @@ pub fn system_locale() -> Box<str> {
 }
 
 /// Paths used by the UI to explain where things are installed.
-pub fn locations() -> Vec<(Arc<str>, Arc<str>)> {
+pub fn locations() -> Vec<LocationEntry> {
     vec![
-        (
-            "applications".into(),
-            paths::applications_dir().display().to_string().into(),
-        ),
-        (
-            "binaries".into(),
-            paths::bin_dir().display().to_string().into(),
-        ),
-        (
-            "icons".into(),
-            paths::hicolor_dir().display().to_string().into(),
-        ),
+        LocationEntry {
+            kind: LocationKind::Applications,
+            path: paths::applications_dir().display().to_string().into(),
+        },
+        LocationEntry {
+            kind: LocationKind::Binaries,
+            path: paths::bin_dir().display().to_string().into(),
+        },
+        LocationEntry {
+            kind: LocationKind::Icons,
+            path: paths::hicolor_dir().display().to_string().into(),
+        },
     ]
 }
 

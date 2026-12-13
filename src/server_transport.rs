@@ -625,7 +625,11 @@ mod tests {
     mod ssr_tests {
         use std::sync::Arc;
 
-        use api_types::PickedIcon;
+        use api_types::{
+            LocationEntry,
+            LocationKind,
+            PickedIcon,
+        };
         use bytes::Bytes;
         use http::Method;
         use lam_backend::{
@@ -724,9 +728,16 @@ mod tests {
             let req = cbor_request(&GetLocations {});
             let res = dispatch_server_fn(state, host, Method::POST, GetLocations::PATH, req).await;
             assert_eq!(res.status, 200);
-            let decoded: Vec<(Arc<str>, Arc<str>)> =
+            let decoded: Vec<LocationEntry> =
                 ciborium::from_reader(res.body.as_ref()).expect("decode locations CBOR");
-            assert!(!decoded.is_empty());
+            assert_eq!(
+                decoded.iter().map(|entry| entry.kind).collect::<Vec<_>>(),
+                vec![
+                    LocationKind::Applications,
+                    LocationKind::Binaries,
+                    LocationKind::Icons,
+                ]
+            );
         }
 
         #[tokio::test]

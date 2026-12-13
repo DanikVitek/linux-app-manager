@@ -10,17 +10,12 @@ use api_types::{
 use leptos::prelude::*;
 use reactive_stores::Field;
 
-use crate::i18n::{
-    Locale,
-    t,
-};
+use crate::i18n;
 
 /// Tag-based editor for MIME types and URI scheme handlers (`type/subtype`).
 #[component]
-pub fn MimeTypeEditor(
-    locale: ReadSignal<Locale>,
-    #[prop(into)] mime_types: Field<IndexSet<Arc<str>>>,
-) -> impl IntoView {
+pub fn MimeTypeEditor(#[prop(into)] mime_types: Field<IndexSet<Arc<str>>>) -> impl IntoView {
+    let locale = i18n::use_locale();
     let draft = RwSignal::new(String::new());
 
     let add_mime = move || {
@@ -52,7 +47,7 @@ pub fn MimeTypeEditor(
                                     <button
                                         type="button"
                                         class="tag-remove"
-                                        title=move || t(locale.get(), "install.removeMimeType")
+                                        title=move || locale.get().t().install.remove_mime_type
                                         on:click=move |_| remove_mime(&to_remove)
                                     >
                                         "×"
@@ -69,7 +64,7 @@ pub fn MimeTypeEditor(
                     type="text"
                     spellcheck="false"
                     maxlength=MAX_MIME_TYPE_LEN
-                    placeholder=move || t(locale.get(), "install.mimeTypesPlaceholder")
+                    placeholder=move || locale.get().t().install.mime_types_placeholder
                     prop:value=move || draft.get()
                     on:input=move |event| {
                         let filtered = filter_mime_typing(&event_target_value(&event));
@@ -87,7 +82,7 @@ pub fn MimeTypeEditor(
                     disabled=move || draft.with(|raw| sanitize_mime_type(raw).is_none())
                     on:click=move |_| add_mime()
                 >
-                    {move || t(locale.get(), "install.addCustomCategory")}
+                    {move || locale.get().t().install.add_custom_category}
                 </button>
             </div>
         </div>

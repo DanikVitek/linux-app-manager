@@ -24,8 +24,8 @@ use crate::components::category_picker::{
 use crate::components::mime_picker::MimeTypeEditor;
 use crate::format;
 use crate::i18n::{
-    Locale,
-    t,
+    self,
+    DialogError,
 };
 use crate::server_fns::{
     self,
@@ -113,12 +113,12 @@ impl InstallForm {
 #[component]
 pub fn InstallDialog(
     open: RwSignal<bool>,
-    locale: ReadSignal<Locale>,
     apps: AppsResource,
     #[prop(optional)] initial_source: Option<Box<str>>,
     #[prop(optional)] standalone: bool,
     #[prop(optional)] on_open_library: Option<Callback<()>>,
 ) -> impl IntoView {
+    let locale = i18n::use_locale();
     let mode = RwSignal::new(InstallMode::File);
     let file_path = RwSignal::new(initial_source.as_deref().map(str::to_owned));
     let url = RwSignal::new(String::new());
@@ -129,7 +129,7 @@ pub fn InstallDialog(
     let form = Store::new(InstallForm::default());
     let cat_menu_open = RwSignal::new(false);
     let busy = RwSignal::new(false);
-    let local_error = RwSignal::new(Option::<String>::None);
+    let local_error = RwSignal::new(Option::<DialogError>::None);
 
     let clear_inspection = move || {
         preview.set(None);
@@ -140,15 +140,15 @@ pub fn InstallDialog(
         local_error.set(None);
     };
 
-    let build_source = move || -> Result<InstallSource, String> {
+    let build_source = move || -> Result<InstallSource, DialogError> {
         match mode.get_untracked() {
             InstallMode::File => file_path
                 .with_untracked(|path| path.as_deref().map(|p| InstallSource::File(p.into())))
-                .ok_or_else(|| t(locale.get_untracked(), "install.sourceRequired").to_owned()),
+                .ok_or(DialogError::Translated(|t| t.install.source_required)),
             InstallMode::Url => {
                 let target_url = url.with_untracked(|u| u.trim().to_owned());
                 if target_url.is_empty() {
-                    return Err(t(locale.get_untracked(), "install.sourceRequired").to_owned());
+                    return Err(DialogError::Translated(|t| t.install.source_required));
                 }
                 let sha256 = checksum.with_untracked(|c| Box::from(c.trim()));
                 Ok(InstallSource::Url {
@@ -176,7 +176,7 @@ pub fn InstallDialog(
                 }
                 Err(error) => {
                     clear_inspection();
-                    local_error.set(Some(error_message(&error)));
+                    local_error.set(Some(DialogError::Message(error_message(&error))));
                 }
             }
             busy.set(false);
@@ -200,7 +200,7 @@ pub fn InstallDialog(
                     clear_inspection();
                 }
                 Ok(None) => {}
-                Err(error) => local_error.set(Some(error_message(&error))),
+                Err(error) => local_error.set(Some(DialogError::Message(error_message(&error)))),
             }
         });
     };
@@ -254,7 +254,7 @@ pub fn InstallDialog(
                         open.set(false);
                     }
                 }
-                Err(error) => local_error.set(Some(error_message(&error))),
+                Err(error) => local_error.set(Some(DialogError::Message(error_message(&error)))),
             }
             busy.set(false);
         });
@@ -263,7 +263,7 @@ pub fn InstallDialog(
     let close_window = move || {
         spawn_local(async move {
             if let Err(error) = server_fns::close_current_window().await {
-                local_error.set(Some(error_message(&error)));
+                local_error.set(Some(DialogError::Message(error_message(&error))));
             }
         });
     };
@@ -315,7 +315,7 @@ pub fn InstallDialog(
     let render_panel = move || {
         view! {
             <header class="modal-header">
-                <h2>{move || t(locale.get(), "install.title")}</h2>
+                <h2>{move || locale.get().t().install.title}</h2>
                 {(!standalone)
                     .then(|| {
                         view! {
@@ -331,7 +331,7 @@ pub fn InstallDialog(
                     Either::Left(
                         view! {
                             <div class="modal-body">
-                                <InstallComplete app=installed locale=locale />
+                                <InstallComplete app=installed />
                             </div>
                             <footer class="modal-actions">
                                 {on_open_library
@@ -339,10 +339,10 @@ pub fn InstallDialog(
                                         view! {
                                             <button on:click=move |_| {
                                                 callback.run(())
-                                            }>{move || t(locale.get(), "install.openLibrary")}</button>
+                                            }>{move || locale.get().t().install.open_library}</button>
                                         }
                                     })} <button class="primary" on:click=move |_| close_window()>
-                                    {move || t(locale.get(), "common.close")}
+                                    {move || locale.get().t().common.close}
                                 </button>
                             </footer>
                         },
@@ -359,14 +359,14 @@ pub fn InstallDialog(
                                                 class:active=move || mode.get() == InstallMode::File
                                                 on:click=move |_| switch_mode(InstallMode::File)
                                             >
-                                                {move || t(locale.get(), "install.file")}
+                                                {move || locale.get().t().install.file}
                                             </button>
                                             <button
                                                 class="tab"
                                                 class:active=move || mode.get() == InstallMode::Url
                                                 on:click=move |_| switch_mode(InstallMode::Url)
                                             >
-                                                {move || t(locale.get(), "install.url")}
+                                                {move || locale.get().t().install.url}
                                             </button>
                                         </div>
                                     }
@@ -379,19 +379,19 @@ pub fn InstallDialog(
                                             view! {
                                                 <div class="source-row">
                                                     <button on:click=pick_file disabled=move || busy.get()>
-                                                        {move || t(locale.get(), "install.chooseFile")}
+                                                        {move || locale.get().t().install.choose_file}
                                                     </button>
                                                     <span class="path">
                                                         {move || {
                                                             file_path
                                                                 .with(|path| match path {
                                                                     Some(path) => Either::Left(path.clone()),
-                                                                    None => Either::Right(t(locale.get(), "install.noFile")),
+                                                                    None => Either::Right(locale.get().t().install.no_file),
                                                                 })
                                                         }}
                                                     </span>
                                                     <button on:click=inspect disabled=move || busy.get()>
-                                                        {move || t(locale.get(), "install.inspect")}
+                                                        {move || locale.get().t().install.inspect}
                                                     </button>
                                                 </div>
                                             },
@@ -403,7 +403,7 @@ pub fn InstallDialog(
                                                     <input
                                                         type="text"
                                                         placeholder=move || {
-                                                            t(locale.get(), "install.urlPlaceholder")
+                                                            locale.get().t().install.url_placeholder
                                                         }
                                                         prop:value=move || url.get()
                                                         on:input=move |event| {
@@ -418,7 +418,7 @@ pub fn InstallDialog(
                                                             type="text"
                                                             spellcheck="false"
                                                             placeholder=move || {
-                                                                t(locale.get(), "install.hashPlaceholder")
+                                                                locale.get().t().install.hash_placeholder
                                                             }
                                                             prop:value=move || checksum.get()
                                                             on:input=move |event| {
@@ -429,7 +429,7 @@ pub fn InstallDialog(
                                                             }
                                                         />
                                                         <button on:click=inspect disabled=move || busy.get()>
-                                                            {move || t(locale.get(), "install.inspect")}
+                                                            {move || locale.get().t().install.inspect}
                                                         </button>
                                                     </div>
                                                 </div>
@@ -438,19 +438,26 @@ pub fn InstallDialog(
                                     }
                                 }}
                                 {move || {
+                                    let current_locale = locale.get();
                                     local_error
-                                        .get()
-                                        .map(|message| {
-                                            view! { <p class="inline-error">{message}</p> }
+                                        .with(|err| {
+                                            err.as_ref()
+                                                .map(|e| {
+                                                    let text = match e {
+                                                        DialogError::Translated(select) => {
+                                                            Either::Left(select(current_locale.t()))
+                                                        }
+                                                        DialogError::Message(msg) => Either::Right(msg.clone()),
+                                                    };
+                                                    view! { <p class="inline-error">{text}</p> }
+                                                })
                                         })
                                 }}
                                 {move || {
                                     busy.get()
                                         .then(|| {
                                             view! {
-                                                <p class="muted">
-                                                    {move || t(locale.get(), "install.busy")}
-                                                </p>
+                                                <p class="muted">{move || locale.get().t().install.busy}</p>
                                             }
                                         })
                                 }}
@@ -461,7 +468,6 @@ pub fn InstallDialog(
                                             view! {
                                                 <PreviewForm
                                                     preview=preview
-                                                    locale=locale
                                                     form=form
                                                     cat_menu_open=cat_menu_open
                                                     known_categories=known_categories
@@ -475,14 +481,14 @@ pub fn InstallDialog(
 
                             <footer class="modal-actions">
                                 <button on:click=dismiss>
-                                    {move || t(locale.get(), "install.cancel")}
+                                    {move || locale.get().t().install.cancel}
                                 </button>
                                 <button
                                     class="primary"
                                     on:click=install
                                     disabled=move || busy.get() || preview.with(Option::is_none)
                                 >
-                                    {move || t(locale.get(), "install.install")}
+                                    {move || locale.get().t().install.install}
                                 </button>
                             </footer>
                         },
@@ -524,7 +530,8 @@ pub fn InstallDialog(
 
 /// Completion summary shown in standalone installer mode after installation succeeds.
 #[component]
-fn InstallComplete(app: Arc<AppInfo>, locale: ReadSignal<Locale>) -> impl IntoView {
+fn InstallComplete(app: Arc<AppInfo>) -> impl IntoView {
+    let locale = i18n::use_locale();
     let icon = app.icon.clone();
     let name = Arc::clone(&app.name);
     let summary_name = Arc::clone(&app.name);
@@ -552,7 +559,7 @@ fn InstallComplete(app: Arc<AppInfo>, locale: ReadSignal<Locale>) -> impl IntoVi
                 <div class="preview-summary">
                     <div class="preview-title-row">
                         <span class="badge ok-badge">
-                            {move || t(locale.get(), "install.completeTitle")}
+                            {move || locale.get().t().install.complete_title}
                         </span>
                     </div>
                     <div class="preview-title-row">
@@ -562,18 +569,18 @@ fn InstallComplete(app: Arc<AppInfo>, locale: ReadSignal<Locale>) -> impl IntoVi
                     <p class="muted">
                         <strong>{summary_name}</strong>
                         " "
-                        {move || t(locale.get(), "install.completeSummary")}
+                        {move || locale.get().t().install.complete_summary}
                     </p>
                 </div>
             </div>
 
             <dl class="meta preview-meta">
-                <dt>{move || t(locale.get(), "install.appId")}</dt>
+                <dt>{move || locale.get().t().install.app_id}</dt>
                 <dd class="mono">{id}</dd>
                 {desktop_file
                     .map(|path| {
                         view! {
-                            <dt>{move || t(locale.get(), "details.desktopFile")}</dt>
+                            <dt>{move || locale.get().t().details.desktop_file}</dt>
                             <dd class="mono">{path}</dd>
                         }
                     })}
@@ -586,13 +593,13 @@ fn InstallComplete(app: Arc<AppInfo>, locale: ReadSignal<Locale>) -> impl IntoVi
 #[component]
 fn PreviewForm(
     preview: Arc<InstallPreview>,
-    locale: ReadSignal<Locale>,
     form: Store<InstallForm>,
     cat_menu_open: RwSignal<bool>,
     known_categories: Memo<IndexSet<Category>>,
     managed_apps: Memo<Vec<(Arc<str>, Arc<str>)>>,
-    set_local_error: WriteSignal<Option<String>>,
+    set_local_error: WriteSignal<Option<DialogError>>,
 ) -> impl IntoView {
+    let locale = i18n::use_locale();
     let bundled_icon = preview.icon.clone();
     let desktop_file = preview.desktop_file.clone();
     let kind = preview.kind;
@@ -714,7 +721,7 @@ fn PreviewForm(
                 .map(|path| {
                     view! {
                         <dl class="meta preview-meta">
-                            <dt>{move || t(locale.get(), "details.desktopFile")}</dt>
+                            <dt>{move || locale.get().t().details.desktop_file}</dt>
                             <dd class="mono">{path}</dd>
                         </dl>
                     }
@@ -724,7 +731,7 @@ fn PreviewForm(
                 .then(|| {
                     view! {
                         <div class="warnings">
-                            <h4>{move || t(locale.get(), "install.warnings")}</h4>
+                            <h4>{move || locale.get().t().install.warnings}</h4>
                             <ul>
                                 {warnings
                                     .into_iter()
@@ -739,17 +746,17 @@ fn PreviewForm(
                 .map(|target_name| {
                     view! {
                         <div class="info-banner">
-                            <span>{move || t(locale.get(), "install.suggestedUpdate")}</span>
+                            <span>{move || locale.get().t().install.suggested_update}</span>
                             " "
                             <strong>{target_name}</strong>
                         </div>
                     }
                 })}
 
-            <p class="form-hint muted">{move || t(locale.get(), "install.propertiesHint")}</p>
+            <p class="form-hint muted">{move || locale.get().t().install.properties_hint}</p>
 
             <dl class="form-grid">
-                <dt>{move || t(locale.get(), "install.name")}</dt>
+                <dt>{move || locale.get().t().install.name}</dt>
                 <dd>
                     <input
                         type="text"
@@ -761,7 +768,7 @@ fn PreviewForm(
                     />
                 </dd>
 
-                <dt>{move || t(locale.get(), "install.version")}</dt>
+                <dt>{move || locale.get().t().install.version}</dt>
                 <dd>
                     <input
                         type="text"
@@ -773,11 +780,11 @@ fn PreviewForm(
                     />
                 </dd>
 
-                <dt>{move || t(locale.get(), "install.genericName")}</dt>
+                <dt>{move || locale.get().t().install.generic_name}</dt>
                 <dd>
                     <input
                         type="text"
-                        placeholder=move || t(locale.get(), "install.genericNamePlaceholder")
+                        placeholder=move || locale.get().t().install.generic_name_placeholder
                         prop:value=move || form.generic_name().get()
                         on:input=move |event| {
                             form.generic_name().set(event_target_value(&event));
@@ -785,11 +792,11 @@ fn PreviewForm(
                     />
                 </dd>
 
-                <dt>{move || t(locale.get(), "install.comment")}</dt>
+                <dt>{move || locale.get().t().install.comment}</dt>
                 <dd>
                     <input
                         type="text"
-                        placeholder=move || t(locale.get(), "install.commentPlaceholder")
+                        placeholder=move || locale.get().t().install.comment_placeholder
                         prop:value=move || form.comment().get()
                         on:input=move |event| {
                             form.comment().set(event_target_value(&event));
@@ -797,7 +804,7 @@ fn PreviewForm(
                     />
                 </dd>
 
-                <dt>{move || t(locale.get(), "install.executable")}</dt>
+                <dt>{move || locale.get().t().install.executable}</dt>
                 <dd>
                     <select
                         prop:value=move || form.executable().get()
@@ -815,7 +822,7 @@ fn PreviewForm(
                     </select>
                 </dd>
 
-                <dt>{move || t(locale.get(), "install.iconFile")}</dt>
+                <dt>{move || locale.get().t().install.icon_file}</dt>
                 <dd class="field-row">
                     <button on:click=move |_| {
                         spawn_local(async move {
@@ -826,16 +833,19 @@ fn PreviewForm(
                                     set_local_error.set(None);
                                 }
                                 Ok(None) => {}
-                                Err(error) => set_local_error.set(Some(error_message(&error))),
+                                Err(error) => {
+                                    set_local_error
+                                        .set(Some(DialogError::Message(error_message(&error))));
+                                }
                             }
                         });
-                    }>{move || t(locale.get(), "install.chooseIcon")}</button>
+                    }>{move || locale.get().t().install.choose_icon}</button>
                     <span class="path">
                         {move || {
                             form.icon_path()
                                 .with(|path| {
                                     if path.is_empty() {
-                                        Either::Left(t(locale.get(), "install.noFile"))
+                                        Either::Left(locale.get().t().install.no_file)
                                     } else {
                                         Either::Right(path.clone())
                                     }
@@ -849,7 +859,7 @@ fn PreviewForm(
                                 view! {
                                     <button
                                         class="icon-button"
-                                        title=move || t(locale.get(), "install.clearIcon")
+                                        title=move || locale.get().t().install.clear_icon
                                         on:click=move |_| {
                                             form.icon_path().update(String::clear);
                                             form.icon_preview().set(None);
@@ -862,12 +872,12 @@ fn PreviewForm(
                     }}
                 </dd>
 
-                <dt>{move || t(locale.get(), "install.iconName")}</dt>
+                <dt>{move || locale.get().t().install.icon_name}</dt>
                 <dd>
                     <input
                         type="text"
                         spellcheck="false"
-                        placeholder=move || t(locale.get(), "install.iconNamePlaceholder")
+                        placeholder=move || locale.get().t().install.icon_name_placeholder
                         prop:value=move || form.icon_name().get()
                         on:input=move |event| {
                             form.icon_name().set(event_target_value(&event));
@@ -875,27 +885,26 @@ fn PreviewForm(
                     />
                 </dd>
 
-                <dt>{move || t(locale.get(), "install.categories")}</dt>
+                <dt>{move || locale.get().t().install.categories}</dt>
                 <dd>
                     <CategoryTagPicker
-                        locale=locale
                         categories=form.categories()
                         menu_open=cat_menu_open
                         known_categories=known_categories
                     />
                 </dd>
 
-                <dt>{move || t(locale.get(), "install.mimeTypes")}</dt>
+                <dt>{move || locale.get().t().install.mime_types}</dt>
                 <dd>
-                    <MimeTypeEditor locale=locale mime_types=form.mime_types() />
+                    <MimeTypeEditor mime_types=form.mime_types() />
                 </dd>
 
-                <dt>{move || t(locale.get(), "install.startupWmClass")}</dt>
+                <dt>{move || locale.get().t().install.startup_wm_class}</dt>
                 <dd>
                     <input
                         type="text"
                         spellcheck="false"
-                        placeholder=move || t(locale.get(), "install.startupWmClassPlaceholder")
+                        placeholder=move || locale.get().t().install.startup_wm_class_placeholder
                         prop:value=move || form.startup_wm_class().get()
                         on:input=move |event| {
                             form.startup_wm_class().set(event_target_value(&event));
@@ -903,7 +912,7 @@ fn PreviewForm(
                     />
                 </dd>
 
-                <dt>{move || t(locale.get(), "install.terminal")}</dt>
+                <dt>{move || locale.get().t().install.terminal}</dt>
                 <dd class="check">
                     <input
                         type="checkbox"
@@ -914,7 +923,7 @@ fn PreviewForm(
                     />
                 </dd>
 
-                <dt>{move || t(locale.get(), "install.replaceExisting")}</dt>
+                <dt>{move || locale.get().t().install.replace_existing}</dt>
                 <dd>
                     <select
                         prop:value=move || form.update_target().get()
@@ -923,7 +932,7 @@ fn PreviewForm(
                         }
                     >
                         <option value="">
-                            {move || t(locale.get(), "install.replacePlaceholder")}
+                            {move || locale.get().t().install.replace_placeholder}
                         </option>
                         {move || {
                             managed_apps
@@ -932,7 +941,7 @@ fn PreviewForm(
                                         Either::Left(
                                             view! {
                                                 <option disabled=true>
-                                                    {move || t(locale.get(), "install.noManagedApps")}
+                                                    {move || locale.get().t().install.no_managed_apps}
                                                 </option>
                                             },
                                         )

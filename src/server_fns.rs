@@ -9,6 +9,7 @@ use api_types::{
     AppInfo,
     InstallPreview,
     InstallRequest,
+    LocationEntry,
     PickedIcon,
     Settings,
     SystemIntegrationStatus,
@@ -30,7 +31,7 @@ use crate::server_transport::TauriServer;
 pub type AppsResource = Resource<Result<Vec<Arc<AppInfo>>, ServerFnError>>;
 
 /// Reactive resource holding the well-known XDG locations displayed in settings.
-pub type LocationsResource = Resource<Result<Vec<(Arc<str>, Arc<str>)>, ServerFnError>>;
+pub type LocationsResource = Resource<Result<Vec<LocationEntry>, ServerFnError>>;
 
 /// Initial application state fetched in one shot at startup (and during SSR).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -209,7 +210,7 @@ pub async fn pick_icon_file() -> Result<Option<PickedIcon>, ServerFnError> {
 
 /// Well-known installation locations, for display in settings.
 #[server(input = Cbor, output = Cbor, client = TauriClient, server = TauriServer)]
-pub async fn get_locations() -> Result<Vec<(Arc<str>, Arc<str>)>, ServerFnError> {
+pub async fn get_locations() -> Result<Vec<LocationEntry>, ServerFnError> {
     Ok(lam_backend::apps::locations())
 }
 

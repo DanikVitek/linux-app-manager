@@ -88,7 +88,7 @@ Desktop application for managing Linux applications (AppImages, archive bundles,
   - Categories use a tag picker dropdown (standard + known categories, with a sanitized custom category input at the bottom).
   - MIME types are added and removed as individual items, not a single comma-separated string.
   - Support manual binary-link renaming to match the `.desktop` ID for managed apps.
-- **Localization**: Keep both `en-US` and `uk-UA` catalogs in `src/i18n.rs` complete and in sync for every user-facing string.
+- **Localization**: Keep both `en-US` and `uk-UA` compile-time `Catalog` definitions in `src/i18n/` (`en_us.rs` and `uk_ua.rs`) complete and in sync; access translations in O(1) via `locale.get().t().*` (with decoupled `i18n::use_locale()` / `i18n::use_set_locale()` context signals and zero-allocation `DialogError::Translated` for static validation messages).
 
 ## Testing Requirements
 

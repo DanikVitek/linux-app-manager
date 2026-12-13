@@ -13,11 +13,7 @@ use api_types::{
 use leptos::prelude::*;
 use reactive_stores::Field;
 
-use crate::i18n::{
-    Locale,
-    category_label,
-    t,
-};
+use crate::i18n;
 
 /// Collect standard Freedesktop categories followed by sorted extra categories already
 /// present on installed applications or supplied in `extra`.
@@ -81,11 +77,11 @@ fn contains_ignore_ascii_case(set: &IndexSet<Category>, needle: Category) -> boo
 /// standard/existing categories ending with a sanitized custom category input.
 #[component]
 pub fn CategoryTagPicker(
-    locale: ReadSignal<Locale>,
     #[prop(into)] categories: Field<IndexSet<Category>>,
     menu_open: RwSignal<bool>,
     known_categories: Memo<IndexSet<Category>>,
 ) -> impl IntoView {
+    let locale = i18n::use_locale();
     let custom_input = RwSignal::new(String::new());
 
     let add_category = move |category: Category| {
@@ -135,11 +131,11 @@ pub fn CategoryTagPicker(
             <div class="tag-list">
                 <For each=move || categories.get() key=|&cat| cat let(cat)>
                     <span class="tag" title=cat.as_str()>
-                        <span>{move || category_label(locale.get(), cat)}</span>
+                        <span>{move || locale.get().t().category(cat)}</span>
                         <button
                             type="button"
                             class="tag-remove"
-                            title=move || t(locale.get(), "install.removeCategory")
+                            title=move || locale.get().t().install.remove_category
                             on:click=move |_| remove_category(cat)
                         >
                             "×"
@@ -154,7 +150,7 @@ pub fn CategoryTagPicker(
                         aria-expanded=move || if menu_open.get() { "true" } else { "false" }
                         on:click=move |_| menu_open.update(|open| *open = !*open)
                     >
-                        {move || t(locale.get(), "install.addCategory")}
+                        {move || locale.get().t().install.add_category}
                     </button>
 
                     <Show when=move || menu_open.get()>
@@ -167,9 +163,9 @@ pub fn CategoryTagPicker(
                                         role="option"
                                         on:click=move |_| add_category(cat)
                                     >
-                                        <span>{move || category_label(locale.get(), cat)}</span>
+                                        <span>{move || locale.get().t().category(cat)}</span>
                                         {move || {
-                                            let label = category_label(locale.get(), cat);
+                                            let label = locale.get().t().category(cat);
                                             (label != cat.as_str())
                                                 .then(|| {
                                                     view! {
@@ -187,7 +183,7 @@ pub fn CategoryTagPicker(
                                     spellcheck="false"
                                     maxlength=MAX_CATEGORY_LEN
                                     placeholder=move || {
-                                        t(locale.get(), "install.customCategoryPlaceholder")
+                                        locale.get().t().install.custom_category_placeholder
                                     }
                                     prop:value=move || custom_input.get()
                                     on:input=move |event| {
@@ -215,7 +211,7 @@ pub fn CategoryTagPicker(
                                     }
                                     on:click=move |_| submit_custom()
                                 >
-                                    {move || t(locale.get(), "install.addCustomCategory")}
+                                    {move || locale.get().t().install.add_custom_category}
                                 </button>
                             </div>
                         </div>

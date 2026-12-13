@@ -3,14 +3,14 @@
 use std::sync::Arc;
 
 use api_types::Settings;
-use leptos::either::Either;
 use leptos::prelude::*;
 use leptos::task::spawn_local;
 use reactive_stores::Store;
 
 use crate::i18n::{
+    self,
     Locale,
-    t,
+    TextSelector,
 };
 use crate::server_fns::{
     self,
@@ -29,12 +29,13 @@ struct SettingsForm {
 /// Editable settings form.
 #[component]
 pub fn SettingsPanel(
-    locale: RwSignal<Locale>,
     settings: RwSignal<Settings>,
     locations: LocationsResource,
     on_saved: Callback<()>,
     set_error: WriteSignal<Option<String>>,
 ) -> impl IntoView {
+    let locale = i18n::use_locale();
+    let set_locale = i18n::use_set_locale();
     let form = Store::new(SettingsForm {
         group: true,
         ..Default::default()
@@ -101,13 +102,13 @@ pub fn SettingsPanel(
 
     view! {
         <section class="panel">
-            <h2>{move || t(locale.get(), "settings.title")}</h2>
+            <h2>{move || locale.get().t().settings.title}</h2>
 
             <label class="field">
-                <span>{move || t(locale.get(), "settings.installRoot")}</span>
+                <span>{move || locale.get().t().settings.install_root}</span>
                 <input
                     type="text"
-                    placeholder=move || t(locale.get(), "settings.installRootHint")
+                    placeholder=move || locale.get().t().settings.install_root_hint
                     prop:value=move || form.root().get()
                     on:input=move |event| {
                         form.saved().set(false);
@@ -117,12 +118,12 @@ pub fn SettingsPanel(
             </label>
 
             <label class="field">
-                <span>{move || t(locale.get(), "settings.locale")}</span>
+                <span>{move || locale.get().t().settings.locale}</span>
                 <select
                     prop:value=move || locale.get().tag()
                     on:change=move |event| {
                         form.saved().set(false);
-                        locale.set(Locale::from_tag(&event_target_value(&event)));
+                        set_locale.set(Locale::from_tag(&event_target_value(&event)));
                     }
                 >
                     <For each=Locale::all key=|option| option.tag() let(option)>
@@ -140,7 +141,7 @@ pub fn SettingsPanel(
                         form.group().set(event_target_checked(&event));
                     }
                 />
-                <span>{move || t(locale.get(), "settings.groupCategories")}</span>
+                <span>{move || locale.get().t().settings.group_categories}</span>
             </label>
 
             <label class="check">
@@ -152,57 +153,61 @@ pub fn SettingsPanel(
                         form.hidden().set(event_target_checked(&event));
                     }
                 />
-                <span>{move || t(locale.get(), "settings.showHidden")}</span>
+                <span>{move || locale.get().t().settings.show_hidden}</span>
             </label>
 
             <div class="field-row">
                 <button class="primary" on:click=save>
-                    {move || t(locale.get(), "settings.save")}
+                    {move || locale.get().t().settings.save}
                 </button>
                 {move || {
                     form.saved()
                         .get()
                         .then(|| {
                             view! {
-                                <span class="ok">{move || t(locale.get(), "settings.saved")}</span>
+                                <span class="ok">{move || locale.get().t().settings.saved}</span>
                             }
                         })
                 }}
             </div>
 
-            <h3>{move || t(locale.get(), "settings.integration")}</h3>
+            <h3>{move || locale.get().t().settings.integration}</h3>
             <div class="integration-card">
                 <div class="integration-head">
-                    <strong>{move || t(locale.get(), "settings.kdeContextMenu")}</strong>
+                    <strong>{move || locale.get().t().settings.kde_context_menu}</strong>
                     {move || {
                         integration
                             .with(|state| {
                                 state
                                     .as_ref()
                                     .and_then(|res| res.as_ref().ok())
-                                    .map(|status| {
+                                    .map(|status| -> (&'static str, TextSelector) {
                                         match (
                                             status.kde_user_installed,
                                             status.kde_system_installed,
                                         ) {
-                                            (true, true) => ("badge ok-badge", "settings.kdeStatusBoth"),
-                                            (true, false) => {
-                                                ("badge ok-badge", "settings.kdeStatusUser")
+                                            (true, true) => {
+                                                ("badge ok-badge", |t| t.settings.kde_status_both)
                                             }
-                                            (false, true) => ("badge", "settings.kdeStatusSystem"),
-                                            (false, false) => ("badge muted", "settings.kdeStatusOff"),
+                                            (true, false) => {
+                                                ("badge ok-badge", |t| t.settings.kde_status_user)
+                                            }
+                                            (false, true) => ("badge", |t| t.settings.kde_status_system),
+                                            (false, false) => {
+                                                ("badge muted", |t| t.settings.kde_status_off)
+                                            }
                                         }
                                     })
                             })
-                            .map(|(badge_class, key)| {
+                            .map(|(badge_class, label)| {
                                 view! {
-                                    <span class=badge_class>{move || t(locale.get(), key)}</span>
+                                    <span class=badge_class>{move || label(locale.get().t())}</span>
                                 }
                             })
                     }}
                 </div>
                 <p class="muted integration-desc">
-                    {move || t(locale.get(), "settings.kdeContextMenuDesc")}
+                    {move || locale.get().t().settings.kde_context_menu_desc}
                 </p>
                 {move || {
                     integration
@@ -215,7 +220,7 @@ pub fn SettingsPanel(
                         .then(|| {
                             view! {
                                 <p class="field-note muted">
-                                    {move || t(locale.get(), "settings.kdeSystemNote")}
+                                    {move || locale.get().t().settings.kde_system_note}
                                 </p>
                             }
                         })
@@ -240,7 +245,7 @@ pub fn SettingsPanel(
                             toggle_kde_menu(event_target_checked(&event));
                         }
                     />
-                    <span>{move || t(locale.get(), "settings.kdeContextMenuToggle")}</span>
+                    <span>{move || locale.get().t().settings.kde_context_menu_toggle}</span>
                 </label>
                 {move || {
                     integration
@@ -258,9 +263,9 @@ pub fn SettingsPanel(
                         .map(|(menu_path, exec_path)| {
                             view! {
                                 <dl class="meta integration-meta">
-                                    <dt>{move || t(locale.get(), "settings.kdeMenuPath")}</dt>
+                                    <dt>{move || locale.get().t().settings.kde_menu_path}</dt>
                                     <dd class="mono">{menu_path}</dd>
-                                    <dt>{move || t(locale.get(), "settings.kdeExecPath")}</dt>
+                                    <dt>{move || locale.get().t().settings.kde_exec_path}</dt>
                                     <dd class="mono">{exec_path}</dd>
                                 </dl>
                             }
@@ -268,7 +273,7 @@ pub fn SettingsPanel(
                 }}
             </div>
 
-            <h3>{move || t(locale.get(), "settings.locations")}</h3>
+            <h3>{move || locale.get().t().settings.locations}</h3>
             <dl class="meta">
                 <For
                     each=move || {
@@ -280,29 +285,11 @@ pub fn SettingsPanel(
                                 }
                             })
                     }
-                    key=|(key, _)| Arc::clone(key)
+                    key=|location| location.kind
                     let(location)
                 >
-                    {
-                        let (key, path) = location;
-                        view! {
-                            <dt>
-                                {move || {
-                                    match key.as_ref() {
-                                        "applications" => {
-                                            Either::Left(t(locale.get(), "location.applications"))
-                                        }
-                                        "binaries" => {
-                                            Either::Left(t(locale.get(), "location.binaries"))
-                                        }
-                                        "icons" => Either::Left(t(locale.get(), "location.icons")),
-                                        _ => Either::Right(Arc::clone(&key)),
-                                    }
-                                }}
-                            </dt>
-                            <dd class="mono">{path}</dd>
-                        }
-                    }
+                    <dt>{move || locale.get().t().location(location.kind)}</dt>
+                    <dd class="mono">{location.path}</dd>
                 </For>
             </dl>
         </section>
