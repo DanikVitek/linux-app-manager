@@ -36,16 +36,29 @@ use tauri::ipc::{
     Request as IpcRequest,
     Response as IpcResponse,
 };
+use tauri::webview::PageLoadEvent;
+use tauri::window::Color;
 use tauri::{
     AppHandle,
     LogicalSize,
     Manager as _,
     State,
+    Theme,
     WebviewWindow,
+    WindowEvent,
 };
 use tauri_plugin_dialog::DialogExt as _;
 
 const PROTOCOL_SCHEME: &str = "lam";
+const LIGHT_BG: Color = Color(0xf4, 0xf5, 0xf7, 0xff);
+const DARK_BG: Color = Color(0x14, 0x16, 0x1a, 0xff);
+
+fn background_for_theme(theme: Theme) -> Color {
+    match theme {
+        Theme::Dark => DARK_BG,
+        _ => LIGHT_BG,
+    }
+}
 
 /// Bridges desktop-specific GUI actions (native file pickers and window management)
 /// into Leptos server functions via [`HostActions`].
@@ -283,13 +296,35 @@ pub fn run() {
             });
         })
         .setup(move |app| {
-            if is_standalone_installer && let Some(window) = app.get_webview_window("main") {
-                let _ = window.set_title("Install Application — Linux App Manager");
-                let _ = window.set_min_size(Some(LogicalSize::new(540.0, 480.0)));
-                let _ = window.set_size(LogicalSize::new(680.0, 740.0));
-                let _ = window.center();
+            if let Some(window) = app.get_webview_window("main") {
+                let theme = window.theme().unwrap_or(Theme::Light);
+                let _ = window.set_background_color(Some(background_for_theme(theme)));
+                if is_standalone_installer {
+                    let _ = window.set_title("Install Application — Linux App Manager");
+                    let _ = window.set_min_size(Some(LogicalSize::new(540.0, 480.0)));
+                    let _ = window.set_size(LogicalSize::new(680.0, 740.0));
+                    let _ = window.center();
+                }
             }
             Ok(())
+        })
+        .on_window_event(|window, event| {
+            if let WindowEvent::ThemeChanged(theme) = event {
+                let color = background_for_theme(*theme);
+                let _ = window.set_background_color(Some(color));
+                if let Some(webview) = window.app_handle().get_webview_window(window.label()) {
+                    let _ = webview.set_background_color(Some(color));
+                }
+            }
+        })
+        .on_page_load(|webview, payload| {
+            if payload.event() == PageLoadEvent::Finished {
+                let window = webview.window();
+                if !window.is_visible().unwrap_or(true) {
+                    let _ = window.show();
+                    let _ = window.set_focus();
+                }
+            }
         })
         .invoke_handler(tauri::generate_handler![leptos_server_fn])
         .run(tauri::generate_context!())

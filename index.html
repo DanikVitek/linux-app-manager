@@ -3,7 +3,14 @@
   <head>
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta name="color-scheme" content="light dark" />
     <title>Linux App Manager</title>
+    <style>
+      html, body { background: #f4f5f7; }
+      @media (prefers-color-scheme: dark) {
+        html, body { background: #14161a; }
+      }
+    </style>
     <link data-trunk rel="copy-file" href="src-tauri/icons/icon.svg" />
     <link rel="icon" type="image/svg+xml" href="icon.svg" />
     <link data-trunk rel="css" href="styles.css" />

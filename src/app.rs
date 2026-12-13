@@ -626,67 +626,64 @@ pub fn App() -> impl IntoView {
         <Transition fallback=|| {
             view! { <div class="boot-screen"></div> }
         }>
-            {move || {
-                Suspend::new(async move {
-                    let boot_data = match boot.await {
-                        Ok(data) => data,
-                        Err(err) => {
-                            error.set(Some(error_message(&err)));
-                            BootData {
-                                settings: Settings::default(),
-                                system_locale: Box::from("en-US"),
-                                launch_install_target: None,
-                            }
-                        }
-                    };
-                    let initial_locale = {
-                        let tag = boot_data
-                            .settings
-                            .locale
-                            .as_deref()
-                            .unwrap_or(&boot_data.system_locale);
-                        Locale::from_tag(tag)
-                    };
-                    let settings = RwSignal::new(boot_data.settings);
-                    let locale = RwSignal::new(initial_locale);
-                    let launch_target = boot_data.launch_install_target;
-                    let _ = apps.by_ref().await;
-                    move || {
-                        if let Some(target) = launch_target
-                            .as_ref()
-                            .filter(|_| !standalone_dismissed.get())
-                        {
-                            Either::Left(
-
-                                view! {
-                                    <div class="standalone-shell">
-                                        <InstallDialog
-                                            open=standalone_open
-                                            locale=locale.read_only()
-                                            apps=apps
-                                            initial_source=target.clone()
-                                            standalone=true
-                                            on_open_library=on_open_library
-                                        />
-                                    </div>
-                                },
-                            )
-                        } else {
-                            Either::Right(
-                                view! {
-                                    <MainApp
-                                        apps=apps
-                                        settings=settings
-                                        locale=locale
-                                        locations=locations
-                                        error=error
-                                    />
-                                },
-                            )
+            {Suspend::new(async move {
+                let boot_data = match boot.await {
+                    Ok(data) => data,
+                    Err(err) => {
+                        error.set(Some(error_message(&err)));
+                        BootData {
+                            settings: Settings::default(),
+                            system_locale: Box::from("en-US"),
+                            launch_install_target: None,
                         }
                     }
-                })
-            }}
+                };
+                let initial_locale = {
+                    let tag = boot_data
+                        .settings
+                        .locale
+                        .as_deref()
+                        .unwrap_or(&boot_data.system_locale);
+                    Locale::from_tag(tag)
+                };
+                let settings = RwSignal::new(boot_data.settings);
+                let locale = RwSignal::new(initial_locale);
+                let launch_target = boot_data.launch_install_target;
+                let _ = apps.by_ref().await;
+                move || {
+                    if let Some(target) = launch_target
+                        .as_ref()
+                        .filter(|_| !standalone_dismissed.get())
+                    {
+                        Either::Left(
+                            view! {
+                                <div class="standalone-shell">
+                                    <InstallDialog
+                                        open=standalone_open
+                                        locale=locale.read_only()
+                                        apps=apps
+                                        initial_source=target.clone()
+                                        standalone=true
+                                        on_open_library=on_open_library
+                                    />
+                                </div>
+                            },
+                        )
+                    } else {
+                        Either::Right(
+                            view! {
+                                <MainApp
+                                    apps=apps
+                                    settings=settings
+                                    locale=locale
+                                    locations=locations
+                                    error=error
+                                />
+                            },
+                        )
+                    }
+                }
+            })}
         </Transition>
     }
 }
