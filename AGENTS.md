@@ -31,17 +31,26 @@ Desktop application for managing Linux applications (AppImages, archive bundles,
 
 - Workspace lints enforced in `Cargo.toml` and `.clippy.toml`:
   - `unsafe_code = "forbid"`
-  - `clippy::correctness = "deny"`, `suspicious`, `std_instead_of_core`, `alloc_instead_of_core`, `disallowed_types`
+  - `clippy::correctness = "deny"`, `suspicious`, `std_instead_of_core`, `alloc_instead_of_core`, `disallowed_types`, `clone_on_ref_ptr`
   - Never use `std::collections::{HashMap, HashSet}` or `std::sync::{Mutex, RwLock}`; use `hashbrown::{HashMap, HashSet}` and `parking_lot::{Mutex, RwLock}`.
-- **Types & allocations**:
-  - Prefer `Box<str>` for immutable IPC strings in `api-types` and `&str` over allocating.
-  - Store categories and MIME types in `IndexSet<Box<str>>` (re-exported from `api-types`) so equality is order-independent and duplicates are impossible while preserving UI insertion order (`insert` + `shift_remove`).
+  - Use explicit `Arc::clone(&x)` instead of `x.clone()` on ref-counted pointers (`clippy::clone_on_ref_ptr`).
+- **Path qualification style (`std`/`core`)**:
+  - Avoid long fully-qualified inline `std::...` / `core::...` paths; import items/modules at the top of the file or module.
+  - Call `std`/`core` module-level functions (and module-scoped constants) with a 1-segment path (e.g. `fs::read_to_string`, `env::var_os`, `slice::from_ref`, `unix_fs::symlink`, `path::MAIN_SEPARATOR`).
+  - Import unambiguous `std`/`core` types directly (`Path`, `PathBuf`, `File`, `Permissions`, `Command`, `BTreeMap`, `BTreeSet`, `Arc`, `Display`, `Formatter`, `Reverse`, `Range`, etc.).
+  - Keep ambiguous or generic `std`/`core` types qualified with a 1-segment path (e.g. `cmp::Ordering`, `atomic::Ordering`, `io::Error`, `io::ErrorKind`, `io::Result`, `fmt::Result`).
+- **Types, categories & reducing cloning**:
+  - Minimize cloning across backend and frontend: move owned values, borrow `&str`/`&[T]`, and use `String::from(box_str)` (zero-copy) instead of `.to_string()` when converting an owned `Box<str>` to `String`.
+  - Prefer `Arc<str>` for shared or UI-rendered immutable IPC strings in `api-types` (native zero-copy `Render`/`AttributeValue`/`IntoProperty` in Leptos and O(1) cloning in caches/closures), and `Box<str>` for owned unshared strings.
+  - Represent standard Freedesktop main categories with the `StandardCategory` enum (variants ordered alphabetically with `Other` last so `Ord` matches UI order) and arbitrary `.desktop` categories with `Category` (`Standard(StandardCategory) | Extra(Ustr)` backed by `ustr` string interning, making `Category` `Copy` with `'static` `&str` access).
+  - Store categories in `IndexSet<StandardCategory>` / `IndexSet<Category>` and MIME types in `IndexSet<Arc<str>>` (`IndexSet` re-exported from `api-types`) so equality is order-independent and duplicates are impossible while preserving UI insertion order (`insert` + `shift_remove`).
   - Preallocate `String`/`Vec` capacity when size is known or bounded.
 - **Dependencies**:
   - Prefer the latest stable versions.
   - Declare crates in root `[workspace.dependencies]` without uncommon crate-specific features; enable crate-specific features per member `Cargo.toml`.
 - **Release profiles & WASM**:
-  - Define Cargo profiles only in root `Cargo.toml` (`[profile.release]` native `opt-level = 3`, `[profile.wasm-release]` inheriting release with `opt-level = "z"`).
+  - Define Cargo profiles only in root `Cargo.toml`: `[profile.release]` (`opt-level = 3`, `lto = true`, `codegen-units = 1`, `panic = "abort"`, `strip = true`) and `[profile.wasm-release]` inheriting `release` with `strip = false`.
+  - Optimize the release WASM frontend for **speed** (`opt-level = 3` and `data-wasm-opt="3"` in `index.html`) rather than size, because the bundle is served locally by Tauri; keep `strip = false` in `[profile.wasm-release]` so `wasm-bindgen` can read the `target_features` custom section before `wasm-opt` optimizes and strips the output.
   - Keep `data-wasm-opt-params` in `index.html` aligned with `rustc --print cfg --target wasm32-unknown-unknown` target features.
 
 ## Backend Safety & Reliability
@@ -59,7 +68,13 @@ Desktop application for managing Linux applications (AppImages, archive bundles,
 - **Immediate reactivity after every system change**:
   - Any operation that mutates system state (install, replace, edit, rename `.desktop`/binary, uninstall, save settings, set default MIME handler) must immediately reflect in the UI without manual refresh.
   - Derive `DetailsPanel` state from `selected_id` + `apps` rather than holding a stale `AppInfo` snapshot.
-  - Key `<For>` rows so in-place edits (without ID changes), additions, removals, and empty states all re-render cleanly; clear stale category filters when a category disappears.
+  - Key `<For>` rows so in-place edits (without ID changes), additions, removals, and empty states all re-render cleanly without cloning large payloads (e.g. hash displayed row fields into a fingerprint paired with `Arc::clone(&app.id)` rather than cloning base64 icons); clear stale category filters when a category disappears.
+- **Reactivity, cloning & view construction**:
+  - Prefer `.with()` / `.with_untracked()` over `.get()` / `.get_untracked()` whenever inspecting or borrowing non-`Copy` signals, and prefer `.update()` over `.set()` when mutating a signal's value in place (e.g. `String::clear`, collection mutations, boolean toggles).
+  - Share `Arc<AppInfo>` / `Arc<InstallPreview>` across lists, memos, rows, and dialogs; use `Arc::make_mut` only on entries that actually change.
+  - Use `reactive_stores::Store` (`#[derive(Store)]`) and `Field<T>` for multi-field reactive forms (`EditForm`, `InstallForm`, `SettingsForm`) so updates to one field only notify subscribers of that field.
+  - Use `signal_debounced` (`leptos-use-signal-debounce-throttle`) for live search/filter inputs (`query`, `extra_category_query`) to avoid rebuilding filtered/grouped lists on every keystroke.
+  - Replace `.into_any()` with `leptos::either::{Either, EitherOf3, ..., either}` for conditional and multi-branch views.
 - **Forms & controls**:
   - Keep install/edit preview and editable properties unified.
   - Categories use a tag picker dropdown (standard + known categories, with a sanitized custom category input at the bottom).
