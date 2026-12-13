@@ -497,7 +497,7 @@ mod tests {
             ) {
                 let rendered = render_kde_service_menu(&exec).unwrap();
                 let parsed = DesktopFile::parse(&rendered);
-                let mimes = list_value(parsed.get("Desktop Entry", "MimeType"));
+                let mimes = list_value::<Box<str>>(parsed.get("Desktop Entry", "MimeType"));
                 for expected in KDE_SERVICE_MENU_MIME_TYPES {
                     prop_assert!(mimes.contains(*expected));
                 }

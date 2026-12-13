@@ -1,5 +1,7 @@
 //! Install dialog for local bundles and verified URL downloads.
 
+use std::sync::Arc;
+
 use api_types::{
     AppInfo,
     BundleKind,
@@ -9,8 +11,10 @@ use api_types::{
     InstallRequest,
     InstallSource,
 };
+use leptos::either::Either;
 use leptos::prelude::*;
 use leptos::task::spawn_local;
+use reactive_stores::Store;
 
 use crate::components::category_picker::{
     CategoryTagPicker,
@@ -33,7 +37,7 @@ enum InstallMode {
 }
 
 /// Editable install properties, pre-filled from the inspected bundle preview.
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Default, Store)]
 struct InstallForm {
     name: String,
     version: String,
@@ -41,8 +45,10 @@ struct InstallForm {
     comment: String,
     executable: String,
     icon_path: String,
-    icon_preview: Option<Box<str>>,
+    icon_preview: Option<Arc<str>>,
     icon_name: String,
+    categories: IndexSet<Box<str>>,
+    mime_types: IndexSet<Arc<str>>,
     terminal: bool,
     startup_wm_class: String,
     update_target: String,
@@ -63,6 +69,8 @@ impl InstallForm {
             icon_path: String::new(),
             icon_preview: None,
             icon_name: String::new(),
+            categories: preview.categories.clone(),
+            mime_types: preview.mime_types.clone(),
             terminal: preview.terminal,
             startup_wm_class: preview
                 .startup_wm_class
@@ -77,12 +85,7 @@ impl InstallForm {
         }
     }
 
-    fn into_options(
-        self,
-        preview: &InstallPreview,
-        categories: IndexSet<Box<str>>,
-        mime_types: IndexSet<Box<str>>,
-    ) -> InstallOptions {
+    fn to_options(&self, preview: &InstallPreview) -> InstallOptions {
         InstallOptions {
             name: override_text(&self.name, Some(&preview.name)),
             version: override_text(&self.version, preview.version.as_deref()),
@@ -91,8 +94,8 @@ impl InstallForm {
             executable: non_empty(&self.executable),
             icon_name: non_empty(&self.icon_name),
             icon_path: non_empty(&self.icon_path),
-            categories: (categories != preview.categories).then_some(categories),
-            mime_types: (mime_types != preview.mime_types).then_some(mime_types),
+            categories: (self.categories != preview.categories).then(|| self.categories.clone()),
+            mime_types: (self.mime_types != preview.mime_types).then(|| self.mime_types.clone()),
             terminal: (self.terminal != preview.terminal).then_some(self.terminal),
             startup_wm_class: override_text(
                 &self.startup_wm_class,
@@ -108,60 +111,55 @@ impl InstallForm {
 pub fn InstallDialog(
     open: RwSignal<bool>,
     locale: ReadSignal<Locale>,
-    apps: RwSignal<Vec<AppInfo>>,
+    apps: RwSignal<Vec<Arc<AppInfo>>>,
     reload_apps: Callback<()>,
     #[prop(optional)] initial_source: Option<Box<str>>,
     #[prop(optional)] standalone: bool,
     #[prop(optional)] on_open_library: Option<Callback<()>>,
 ) -> impl IntoView {
-    let (mode, set_mode) = signal(InstallMode::File);
-    let (file_path, set_file_path) = signal(initial_source.as_deref().map(str::to_owned));
-    let (url, set_url) = signal(String::new());
-    let (checksum, set_checksum) = signal(String::new());
-    let (preview, set_preview) = signal(Option::<InstallPreview>::None);
-    let (source, set_source) = signal(Option::<InstallSource>::None);
-    let (installed_app, set_installed_app) = signal(Option::<AppInfo>::None);
-    let form = RwSignal::new(InstallForm::default());
-    let categories = RwSignal::new(IndexSet::<Box<str>>::new());
-    let mime_types = RwSignal::new(IndexSet::<Box<str>>::new());
+    let mode = RwSignal::new(InstallMode::File);
+    let file_path = RwSignal::new(initial_source.as_deref().map(str::to_owned));
+    let url = RwSignal::new(String::new());
+    let checksum = RwSignal::new(String::new());
+    let preview = RwSignal::new(Option::<Arc<InstallPreview>>::None);
+    let source = RwSignal::new(Option::<InstallSource>::None);
+    let installed_app = RwSignal::new(Option::<Arc<AppInfo>>::None);
+    let form = Store::new(InstallForm::default());
     let cat_menu_open = RwSignal::new(false);
-    let (busy, set_busy) = signal(false);
-    let (local_error, set_local_error) = signal(Option::<String>::None);
+    let busy = RwSignal::new(false);
+    let local_error = RwSignal::new(Option::<String>::None);
 
     let clear_inspection = move || {
-        set_preview.set(None);
-        set_source.set(None);
-        set_installed_app.set(None);
+        preview.set(None);
+        source.set(None);
+        installed_app.set(None);
         form.set(InstallForm::default());
-        categories.set(IndexSet::new());
-        mime_types.set(IndexSet::new());
         cat_menu_open.set(false);
-        set_local_error.set(None);
+        local_error.set(None);
     };
 
     let build_source = move || -> Result<InstallSource, String> {
         match mode.get_untracked() {
             InstallMode::File => file_path
-                .get_untracked()
-                .map(|path| InstallSource::File(path.into()))
+                .with_untracked(|path| path.as_deref().map(|p| InstallSource::File(p.into())))
                 .ok_or_else(|| t(locale.get_untracked(), "install.sourceRequired").to_owned()),
             InstallMode::Url => {
-                let url = url.get_untracked().trim().to_owned();
-                let sha256 = checksum.get_untracked().trim().to_owned();
-                if url.is_empty() {
+                let target_url = url.with_untracked(|u| u.trim().to_owned());
+                if target_url.is_empty() {
                     return Err(t(locale.get_untracked(), "install.sourceRequired").to_owned());
                 }
+                let sha256 = checksum.with_untracked(|c| Box::from(c.trim()));
                 Ok(InstallSource::Url {
-                    url: url.into(),
-                    sha256: sha256.into(),
+                    url: target_url.into(),
+                    sha256,
                 })
             }
         }
     };
 
     let run_inspect = move |next_source: InstallSource| {
-        set_busy.set(true);
-        set_installed_app.set(None);
+        busy.set(true);
+        installed_app.set(None);
         spawn_local(async move {
             let request = InstallRequest {
                 source: next_source.clone(),
@@ -170,18 +168,16 @@ pub fn InstallDialog(
             match api::inspect_install(&request).await {
                 Ok(found) => {
                     form.set(InstallForm::from_preview(&found));
-                    categories.set(found.categories.clone());
-                    mime_types.set(found.mime_types.clone());
-                    set_preview.set(Some(found));
-                    set_source.set(Some(next_source));
-                    set_local_error.set(None);
+                    preview.set(Some(found));
+                    source.set(Some(next_source));
+                    local_error.set(None);
                 }
                 Err(error) => {
                     clear_inspection();
-                    set_local_error.set(Some(error));
+                    local_error.set(Some(error));
                 }
             }
-            set_busy.set(false);
+            busy.set(false);
         });
     };
 
@@ -193,11 +189,11 @@ pub fn InstallDialog(
         spawn_local(async move {
             match api::pick_bundle_file().await {
                 Ok(Some(path)) => {
-                    set_file_path.set(Some(path));
+                    file_path.set(Some(path));
                     clear_inspection();
                 }
                 Ok(None) => {}
-                Err(error) => set_local_error.set(Some(error)),
+                Err(error) => local_error.set(Some(error)),
             }
         });
     };
@@ -206,7 +202,7 @@ pub fn InstallDialog(
         let next_source = match build_source() {
             Ok(source) => source,
             Err(error) => {
-                set_local_error.set(Some(error));
+                local_error.set(Some(error));
                 return;
             }
         };
@@ -217,15 +213,14 @@ pub fn InstallDialog(
         let Some(install_source) = source.get_untracked() else {
             return;
         };
-        let Some(current_preview) = preview.get_untracked() else {
+        let Some(options) = preview.with_untracked(|current| {
+            current
+                .as_deref()
+                .map(|p| form.with_untracked(|f| f.to_options(p)))
+        }) else {
             return;
         };
-        let options = form.get_untracked().into_options(
-            &current_preview,
-            categories.get_untracked(),
-            mime_types.get_untracked(),
-        );
-        set_busy.set(true);
+        busy.set(true);
         spawn_local(async move {
             let request = InstallRequest {
                 source: install_source,
@@ -235,31 +230,31 @@ pub fn InstallDialog(
                 Ok(installed) => {
                     apps.update(|list| {
                         if let Some(existing) = list.iter_mut().find(|a| a.id == installed.id) {
-                            *existing = installed.clone();
+                            *existing = Arc::clone(&installed);
                         } else {
-                            list.push(installed.clone());
+                            list.push(Arc::clone(&installed));
                         }
                         list.sort_by_key(|a| a.name.to_lowercase());
                     });
                     reload_apps.run(());
                     if standalone {
-                        set_installed_app.set(Some(installed));
-                        set_local_error.set(None);
+                        installed_app.set(Some(installed));
+                        local_error.set(None);
                     } else {
                         clear_inspection();
                         open.set(false);
                     }
                 }
-                Err(error) => set_local_error.set(Some(error)),
+                Err(error) => local_error.set(Some(error)),
             }
-            set_busy.set(false);
+            busy.set(false);
         });
     };
 
     let close_window = move || {
         spawn_local(async move {
             if let Err(error) = api::close_current_window().await {
-                set_local_error.set(Some(error));
+                local_error.set(Some(error));
             }
         });
     };
@@ -275,25 +270,25 @@ pub fn InstallDialog(
 
     let switch_mode = move |next: InstallMode| {
         if mode.get_untracked() != next {
-            set_mode.set(next);
+            mode.set(next);
             clear_inspection();
         }
     };
 
     let managed_apps = Memo::new(move |_| {
-        apps.get()
-            .into_iter()
-            .filter(|app| app.managed)
-            .map(|app| (app.id, app.name))
-            .collect::<Vec<_>>()
+        apps.with(|apps| {
+            apps.iter()
+                .filter(|app| app.managed)
+                .map(|app| (Arc::clone(&app.id), Arc::clone(&app.name)))
+                .collect::<Vec<_>>()
+        })
     });
 
     let known_categories = Memo::new(move |_| {
-        let extra = preview
-            .get()
-            .map(|current| current.categories)
-            .unwrap_or_default();
-        collect_known_categories(&apps.get(), &extra)
+        preview.with(|current| {
+            let extra = current.as_deref().map(|p| &p.categories);
+            apps.with(|apps| collect_known_categories(apps, extra))
+        })
     });
 
     let render_panel = move || {
@@ -312,168 +307,172 @@ pub fn InstallDialog(
 
             {move || {
                 if let Some(installed) = installed_app.get() {
-                    view! {
-                        <div class="modal-body">
-                            <InstallComplete app=installed locale=locale />
-                        </div>
-                        <footer class="modal-actions">
-                            {on_open_library
-                                .map(|callback| {
-                                    view! {
-                                        <button on:click=move |_| {
-                                            callback.run(())
-                                        }>{move || t(locale.get(), "install.openLibrary")}</button>
-                                    }
-                                })} <button class="primary" on:click=move |_| close_window()>
-                                {move || t(locale.get(), "common.close")}
-                            </button>
-                        </footer>
-                    }
-                        .into_any()
+                    Either::Left(
+                        view! {
+                            <div class="modal-body">
+                                <InstallComplete app=installed locale=locale />
+                            </div>
+                            <footer class="modal-actions">
+                                {on_open_library
+                                    .map(|callback| {
+                                        view! {
+                                            <button on:click=move |_| {
+                                                callback.run(())
+                                            }>{move || t(locale.get(), "install.openLibrary")}</button>
+                                        }
+                                    })} <button class="primary" on:click=move |_| close_window()>
+                                    {move || t(locale.get(), "common.close")}
+                                </button>
+                            </footer>
+                        },
+                    )
                 } else {
-                    view! {
-                        {(!standalone)
-                            .then(|| {
-                                view! {
-                                    <div class="tabs">
-                                        <button
-                                            class="tab"
-                                            class:active=move || mode.get() == InstallMode::File
-                                            on:click=move |_| switch_mode(InstallMode::File)
-                                        >
-                                            {move || t(locale.get(), "install.file")}
-                                        </button>
-                                        <button
-                                            class="tab"
-                                            class:active=move || mode.get() == InstallMode::Url
-                                            on:click=move |_| switch_mode(InstallMode::Url)
-                                        >
-                                            {move || t(locale.get(), "install.url")}
-                                        </button>
-                                    </div>
-                                }
-                            })}
-
-                        <div class="modal-body">
-                            {move || {
-                                if mode.get() == InstallMode::File {
+                    Either::Right(
+                        view! {
+                            {(!standalone)
+                                .then(|| {
                                     view! {
-                                        <div class="source-row">
-                                            <button on:click=pick_file disabled=move || busy.get()>
-                                                {move || t(locale.get(), "install.chooseFile")}
+                                        <div class="tabs">
+                                            <button
+                                                class="tab"
+                                                class:active=move || mode.get() == InstallMode::File
+                                                on:click=move |_| switch_mode(InstallMode::File)
+                                            >
+                                                {move || t(locale.get(), "install.file")}
                                             </button>
-                                            <span class="path">
-                                                {move || {
-                                                    file_path
-                                                        .get()
-                                                        .unwrap_or_else(|| {
-                                                            t(locale.get(), "install.noFile").to_owned()
-                                                        })
-                                                }}
-                                            </span>
-                                            <button on:click=inspect disabled=move || busy.get()>
-                                                {move || t(locale.get(), "install.inspect")}
+                                            <button
+                                                class="tab"
+                                                class:active=move || mode.get() == InstallMode::Url
+                                                on:click=move |_| switch_mode(InstallMode::Url)
+                                            >
+                                                {move || t(locale.get(), "install.url")}
                                             </button>
                                         </div>
                                     }
-                                        .into_any()
-                                } else {
-                                    view! {
-                                        <div class="stack">
-                                            <input
-                                                type="text"
-                                                placeholder=move || {
-                                                    t(locale.get(), "install.urlPlaceholder")
-                                                }
-                                                prop:value=move || url.get()
-                                                on:input=move |event| {
-                                                    set_url.set(event_target_value(&event));
-                                                    if preview.get_untracked().is_some() {
-                                                        clear_inspection();
-                                                    }
-                                                }
-                                            />
-                                            <div class="source-row">
-                                                <input
-                                                    type="text"
-                                                    spellcheck="false"
-                                                    placeholder=move || {
-                                                        t(locale.get(), "install.hashPlaceholder")
-                                                    }
-                                                    prop:value=move || checksum.get()
-                                                    on:input=move |event| {
-                                                        set_checksum.set(event_target_value(&event));
-                                                        if preview.get_untracked().is_some() {
-                                                            clear_inspection();
+                                })}
+
+                            <div class="modal-body">
+                                {move || {
+                                    if mode.get() == InstallMode::File {
+                                        Either::Left(
+                                            view! {
+                                                <div class="source-row">
+                                                    <button on:click=pick_file disabled=move || busy.get()>
+                                                        {move || t(locale.get(), "install.chooseFile")}
+                                                    </button>
+                                                    <span class="path">
+                                                        {move || {
+                                                            file_path
+                                                                .with(|path| match path {
+                                                                    Some(path) => Either::Left(path.clone()),
+                                                                    None => Either::Right(t(locale.get(), "install.noFile")),
+                                                                })
+                                                        }}
+                                                    </span>
+                                                    <button on:click=inspect disabled=move || busy.get()>
+                                                        {move || t(locale.get(), "install.inspect")}
+                                                    </button>
+                                                </div>
+                                            },
+                                        )
+                                    } else {
+                                        Either::Right(
+                                            view! {
+                                                <div class="stack">
+                                                    <input
+                                                        type="text"
+                                                        placeholder=move || {
+                                                            t(locale.get(), "install.urlPlaceholder")
                                                         }
-                                                    }
-                                                />
-                                                <button on:click=inspect disabled=move || busy.get()>
-                                                    {move || t(locale.get(), "install.inspect")}
-                                                </button>
-                                            </div>
-                                        </div>
+                                                        prop:value=move || url.get()
+                                                        on:input=move |event| {
+                                                            url.set(event_target_value(&event));
+                                                            if preview.with_untracked(Option::is_some) {
+                                                                clear_inspection();
+                                                            }
+                                                        }
+                                                    />
+                                                    <div class="source-row">
+                                                        <input
+                                                            type="text"
+                                                            spellcheck="false"
+                                                            placeholder=move || {
+                                                                t(locale.get(), "install.hashPlaceholder")
+                                                            }
+                                                            prop:value=move || checksum.get()
+                                                            on:input=move |event| {
+                                                                checksum.set(event_target_value(&event));
+                                                                if preview.with_untracked(Option::is_some) {
+                                                                    clear_inspection();
+                                                                }
+                                                            }
+                                                        />
+                                                        <button on:click=inspect disabled=move || busy.get()>
+                                                            {move || t(locale.get(), "install.inspect")}
+                                                        </button>
+                                                    </div>
+                                                </div>
+                                            },
+                                        )
                                     }
-                                        .into_any()
-                                }
-                            }}
-                            {move || {
-                                local_error
-                                    .get()
-                                    .map(|message| view! { <p class="inline-error">{message}</p> })
-                            }}
-                            {move || {
-                                busy.get()
-                                    .then(|| {
-                                        view! {
-                                            <p class="muted">
-                                                {move || t(locale.get(), "install.busy")}
-                                            </p>
-                                        }
-                                    })
-                            }}
-                            {move || {
-                                preview
-                                    .get()
-                                    .map(|preview| {
-                                        view! {
-                                            <PreviewForm
-                                                preview=preview
-                                                locale=locale
-                                                form=form
-                                                categories=categories
-                                                mime_types=mime_types
-                                                cat_menu_open=cat_menu_open
-                                                known_categories=known_categories
-                                                managed_apps=managed_apps.get()
-                                                set_local_error=set_local_error
-                                            />
-                                        }
-                                    })
-                            }}
-                        </div>
+                                }}
+                                {move || {
+                                    local_error
+                                        .get()
+                                        .map(|message| {
+                                            view! { <p class="inline-error">{message}</p> }
+                                        })
+                                }}
+                                {move || {
+                                    busy.get()
+                                        .then(|| {
+                                            view! {
+                                                <p class="muted">
+                                                    {move || t(locale.get(), "install.busy")}
+                                                </p>
+                                            }
+                                        })
+                                }}
+                                {move || {
+                                    preview
+                                        .get()
+                                        .map(|preview| {
+                                            view! {
+                                                <PreviewForm
+                                                    preview=preview
+                                                    locale=locale
+                                                    form=form
+                                                    cat_menu_open=cat_menu_open
+                                                    known_categories=known_categories
+                                                    managed_apps=managed_apps
+                                                    set_local_error=local_error.write_only()
+                                                />
+                                            }
+                                        })
+                                }}
+                            </div>
 
-                        <footer class="modal-actions">
-                            <button on:click=dismiss>
-                                {move || t(locale.get(), "install.cancel")}
-                            </button>
-                            <button
-                                class="primary"
-                                on:click=install
-                                disabled=move || busy.get() || preview.get().is_none()
-                            >
-                                {move || t(locale.get(), "install.install")}
-                            </button>
-                        </footer>
-                    }
-                        .into_any()
+                            <footer class="modal-actions">
+                                <button on:click=dismiss>
+                                    {move || t(locale.get(), "install.cancel")}
+                                </button>
+                                <button
+                                    class="primary"
+                                    on:click=install
+                                    disabled=move || busy.get() || preview.with(Option::is_none)
+                                >
+                                    {move || t(locale.get(), "install.install")}
+                                </button>
+                            </footer>
+                        },
+                    )
                 }
             }}
         }
     };
 
     if standalone {
-        view! {
+        Either::Left(view! {
             <div
                 class="standalone-installer"
                 on:click=move |_| {
@@ -482,10 +481,9 @@ pub fn InstallDialog(
             >
                 {render_panel()}
             </div>
-        }
-        .into_any()
+        })
     } else {
-        view! {
+        Either::Right(view! {
             <Show when=move || open.get()>
                 <div class="modal-backdrop" on:click=dismiss>
                     <div
@@ -499,20 +497,19 @@ pub fn InstallDialog(
                     </div>
                 </div>
             </Show>
-        }
-        .into_any()
+        })
     }
 }
 
 /// Completion summary shown in standalone installer mode after installation succeeds.
 #[component]
-fn InstallComplete(app: AppInfo, locale: ReadSignal<Locale>) -> impl IntoView {
-    let initials = format::initials(&app.name);
-    let icon = app.icon;
-    let name = app.name;
-    let version = app.version;
-    let id = app.id;
-    let desktop_file = app.desktop_file;
+fn InstallComplete(app: Arc<AppInfo>, locale: ReadSignal<Locale>) -> impl IntoView {
+    let icon = app.icon.clone();
+    let name = Arc::clone(&app.name);
+    let summary_name = Arc::clone(&app.name);
+    let version = app.version.clone();
+    let id = Arc::clone(&app.id);
+    let desktop_file = app.desktop_file.clone();
 
     view! {
         <section class="install-complete">
@@ -520,11 +517,14 @@ fn InstallComplete(app: AppInfo, locale: ReadSignal<Locale>) -> impl IntoView {
                 <span class="preview-icon-box">
                     {match icon {
                         Some(src) => {
-                            view! { <img class="preview-icon" src=src.to_string() alt="" /> }
-                                .into_any()
+                            Either::Left(view! { <img class="preview-icon" src=src alt="" /> })
                         }
                         None => {
-                            view! { <span class="icon-placeholder">{initials}</span> }.into_any()
+                            Either::Right(
+                                view! {
+                                    <span class="icon-placeholder">{format::initials(&name)}</span>
+                                },
+                            )
                         }
                     }}
                 </span>
@@ -535,14 +535,11 @@ fn InstallComplete(app: AppInfo, locale: ReadSignal<Locale>) -> impl IntoView {
                         </span>
                     </div>
                     <div class="preview-title-row">
-                        <strong>{name.to_string()}</strong>
-                        {version
-                            .map(|ver| {
-                                view! { <span class="badge muted">{ver.to_string()}</span> }
-                            })}
+                        <strong>{name}</strong>
+                        {version.map(|ver| view! { <span class="badge muted">{ver}</span> })}
                     </div>
                     <p class="muted">
-                        <strong>{name.to_string()}</strong>
+                        <strong>{summary_name}</strong>
                         " "
                         {move || t(locale.get(), "install.completeSummary")}
                     </p>
@@ -551,12 +548,12 @@ fn InstallComplete(app: AppInfo, locale: ReadSignal<Locale>) -> impl IntoView {
 
             <dl class="meta preview-meta">
                 <dt>{move || t(locale.get(), "install.appId")}</dt>
-                <dd class="mono">{id.to_string()}</dd>
+                <dd class="mono">{id}</dd>
                 {desktop_file
                     .map(|path| {
                         view! {
                             <dt>{move || t(locale.get(), "details.desktopFile")}</dt>
-                            <dd class="mono">{path.to_string()}</dd>
+                            <dd class="mono">{path}</dd>
                         }
                     })}
             </dl>
@@ -567,20 +564,14 @@ fn InstallComplete(app: AppInfo, locale: ReadSignal<Locale>) -> impl IntoView {
 /// Unified preview header, bundle diagnostics, and editable install properties.
 #[component]
 fn PreviewForm(
-    preview: InstallPreview,
+    preview: Arc<InstallPreview>,
     locale: ReadSignal<Locale>,
-    form: RwSignal<InstallForm>,
-    categories: RwSignal<IndexSet<Box<str>>>,
-    mime_types: RwSignal<IndexSet<Box<str>>>,
+    form: Store<InstallForm>,
     cat_menu_open: RwSignal<bool>,
     known_categories: Memo<IndexSet<Box<str>>>,
-    managed_apps: Vec<(Box<str>, Box<str>)>,
+    managed_apps: Memo<Vec<(Arc<str>, Arc<str>)>>,
     set_local_error: WriteSignal<Option<String>>,
 ) -> impl IntoView {
-    let detected_name = preview.name.clone();
-    let detected_version = preview.version.clone();
-    let detected_comment = preview.comment.clone();
-    let detected_generic_name = preview.generic_name.clone();
     let bundled_icon = preview.icon.clone();
     let desktop_file = preview.desktop_file.clone();
     let kind = preview.kind;
@@ -588,60 +579,56 @@ fn PreviewForm(
     let warnings = preview.warnings.clone();
 
     let suggested_label = preview.suggested_update_target.as_ref().map(|target| {
-        managed_apps
-            .iter()
-            .find(|(id, _)| id == target)
-            .map(|(_, name)| name.to_string())
-            .unwrap_or_else(|| target.to_string())
+        managed_apps.with_untracked(|apps| {
+            apps.iter()
+                .find(|(id, _)| id == target)
+                .map(|(_, name)| Arc::clone(name))
+                .unwrap_or_else(|| Arc::clone(target))
+        })
     });
 
-    let mut executables: Vec<Box<str>> =
+    let mut executables: Vec<Arc<str>> =
         Vec::with_capacity(preview.executable_candidates.len() + 1);
     if let Some(exec) = &preview.executable
         && !preview.executable_candidates.contains(exec)
     {
-        executables.push(exec.clone());
+        executables.push(Arc::clone(exec));
     }
-    executables.extend(preview.executable_candidates.iter().cloned());
+    executables.extend(preview.executable_candidates.iter().map(Arc::clone));
 
-    let head_name = detected_name.clone();
-    let head_version = detected_version.clone();
-    let head_comment = detected_comment.clone();
-    let head_generic_name = detected_generic_name.clone();
-    let head_icon_name = detected_name.clone();
+    let head_name = Arc::clone(&preview.name);
+    let head_version = preview.version.clone();
+    let head_comment = preview.comment.clone();
+    let head_generic_name = preview.generic_name.clone();
+    let head_icon_name = Arc::clone(&preview.name);
 
-    let name_placeholder = detected_name.to_string();
-    let version_placeholder = detected_version.as_deref().unwrap_or_default().to_owned();
+    let name_placeholder = Arc::clone(&preview.name);
+    let version_placeholder = preview.version.clone();
 
     view! {
         <section class="preview">
             <div class="preview-head">
                 <span class="preview-icon-box">
                     {move || {
-                        let icon = form
-                            .with(|f| f.icon_preview.clone())
-                            .or_else(|| bundled_icon.clone());
+                        let icon = form.icon_preview().get().or_else(|| bundled_icon.clone());
                         match icon {
                             Some(src) => {
-                                view! { <img class="preview-icon" src=src.to_string() alt="" /> }
-                                    .into_any()
+                                Either::Left(view! { <img class="preview-icon" src=src alt="" /> })
                             }
                             None => {
-                                let effective = form
-                                    .with(|f| {
-                                        let trimmed = f.name.trim();
+                                let initials = form
+                                    .name()
+                                    .with(|name| {
+                                        let trimmed = name.trim();
                                         if trimmed.is_empty() {
-                                            head_icon_name.to_string()
+                                            format::initials(&head_icon_name)
                                         } else {
-                                            trimmed.to_owned()
+                                            format::initials(trimmed)
                                         }
                                     });
-                                view! {
-                                    <span class="icon-placeholder">
-                                        {format::initials(&effective)}
-                                    </span>
-                                }
-                                    .into_any()
+                                Either::Right(
+                                    view! { <span class="icon-placeholder">{initials}</span> },
+                                )
                             }
                         }
                     }}
@@ -650,46 +637,52 @@ fn PreviewForm(
                     <div class="preview-title-row">
                         <strong>
                             {move || {
-                                form.with(|f| {
-                                    let trimmed = f.name.trim();
-                                    if trimmed.is_empty() {
-                                        head_name.to_string()
-                                    } else {
-                                        trimmed.to_owned()
-                                    }
-                                })
+                                form.name()
+                                    .with(|name| {
+                                        let trimmed = name.trim();
+                                        if trimmed.is_empty() {
+                                            Either::Left(Arc::clone(&head_name))
+                                        } else {
+                                            Either::Right(trimmed.to_owned())
+                                        }
+                                    })
                             }}
                         </strong>
                         {move || {
-                            let version = form
-                                .with(|f| {
-                                    let trimmed = f.version.trim();
+                            form.version()
+                                .with(|version| {
+                                    let trimmed = version.trim();
                                     if trimmed.is_empty() {
-                                        head_version.as_deref().map(str::to_owned)
+                                        head_version.clone().map(Either::Left)
                                     } else {
-                                        Some(trimmed.to_owned())
+                                        Some(Either::Right(trimmed.to_owned()))
                                     }
-                                });
-                            version.map(|v| view! { <span class="badge muted">{v}</span> })
+                                })
+                                .map(|v| view! { <span class="badge muted">{v}</span> })
                         }}
                         <span class="badge muted">{kind_label(kind)}</span>
                         <span class="badge muted">{format::bytes(payload_size)}</span>
                     </div>
                     {move || {
                         let subtitle = form
-                            .with(|f| {
-                                let comment = f.comment.trim();
-                                if !comment.is_empty() {
-                                    return Some(comment.to_owned());
-                                }
-                                let generic = f.generic_name.trim();
-                                if !generic.is_empty() {
-                                    return Some(generic.to_owned());
-                                }
+                            .comment()
+                            .with(|comment| {
+                                let trimmed = comment.trim();
+                                (!trimmed.is_empty()).then(|| Either::Right(trimmed.to_owned()))
+                            })
+                            .or_else(|| {
+                                form.generic_name()
+                                    .with(|generic| {
+                                        let trimmed = generic.trim();
+                                        (!trimmed.is_empty())
+                                            .then(|| Either::Right(trimmed.to_owned()))
+                                    })
+                            })
+                            .or_else(|| {
                                 head_comment
-                                    .as_deref()
-                                    .or(head_generic_name.as_deref())
-                                    .map(str::to_owned)
+                                    .clone()
+                                    .or_else(|| head_generic_name.clone())
+                                    .map(Either::Left)
                             });
                         subtitle.map(|text| view! { <p class="muted">{text}</p> })
                     }}
@@ -701,7 +694,7 @@ fn PreviewForm(
                     view! {
                         <dl class="meta preview-meta">
                             <dt>{move || t(locale.get(), "details.desktopFile")}</dt>
-                            <dd class="mono">{path.to_string()}</dd>
+                            <dd class="mono">{path}</dd>
                         </dl>
                     }
                 })}
@@ -713,8 +706,8 @@ fn PreviewForm(
                             <h4>{move || t(locale.get(), "install.warnings")}</h4>
                             <ul>
                                 {warnings
-                                    .iter()
-                                    .map(|warning| view! { <li>{warning.to_string()}</li> })
+                                    .into_iter()
+                                    .map(|warning| view! { <li>{warning}</li> })
                                     .collect_view()}
                             </ul>
                         </div>
@@ -740,9 +733,9 @@ fn PreviewForm(
                     <input
                         type="text"
                         placeholder=name_placeholder
-                        prop:value=move || form.with(|f| f.name.clone())
+                        prop:value=move || form.name().get()
                         on:input=move |event| {
-                            form.update(|f| f.name = event_target_value(&event))
+                            form.name().set(event_target_value(&event));
                         }
                     />
                 </dd>
@@ -752,9 +745,9 @@ fn PreviewForm(
                     <input
                         type="text"
                         placeholder=version_placeholder
-                        prop:value=move || form.with(|f| f.version.clone())
+                        prop:value=move || form.version().get()
                         on:input=move |event| {
-                            form.update(|f| f.version = event_target_value(&event))
+                            form.version().set(event_target_value(&event));
                         }
                     />
                 </dd>
@@ -764,9 +757,9 @@ fn PreviewForm(
                     <input
                         type="text"
                         placeholder=move || t(locale.get(), "install.genericNamePlaceholder")
-                        prop:value=move || form.with(|f| f.generic_name.clone())
+                        prop:value=move || form.generic_name().get()
                         on:input=move |event| {
-                            form.update(|f| f.generic_name = event_target_value(&event))
+                            form.generic_name().set(event_target_value(&event));
                         }
                     />
                 </dd>
@@ -776,9 +769,9 @@ fn PreviewForm(
                     <input
                         type="text"
                         placeholder=move || t(locale.get(), "install.commentPlaceholder")
-                        prop:value=move || form.with(|f| f.comment.clone())
+                        prop:value=move || form.comment().get()
                         on:input=move |event| {
-                            form.update(|f| f.comment = event_target_value(&event))
+                            form.comment().set(event_target_value(&event));
                         }
                     />
                 </dd>
@@ -786,18 +779,16 @@ fn PreviewForm(
                 <dt>{move || t(locale.get(), "install.executable")}</dt>
                 <dd>
                     <select
-                        prop:value=move || form.with(|f| f.executable.clone())
+                        prop:value=move || form.executable().get()
                         on:change=move |event| {
-                            form.update(|f| f.executable = event_target_value(&event))
+                            form.executable().set(event_target_value(&event));
                         }
                     >
                         {executables
-                            .iter()
+                            .into_iter()
                             .map(|candidate| {
-                                view! {
-                                    <option value=candidate
-                                        .to_string()>{candidate.to_string()}</option>
-                                }
+                                let label = Arc::clone(&candidate);
+                                view! { <option value=candidate>{label}</option> }
                             })
                             .collect_view()}
                     </select>
@@ -809,10 +800,8 @@ fn PreviewForm(
                         spawn_local(async move {
                             match api::pick_icon_file().await {
                                 Ok(Some(picked)) => {
-                                    form.update(|f| {
-                                        f.icon_path = picked.path.to_string();
-                                        f.icon_preview = picked.preview;
-                                    });
+                                    form.icon_path().set(String::from(picked.path));
+                                    form.icon_preview().set(picked.preview);
                                     set_local_error.set(None);
                                 }
                                 Ok(None) => {}
@@ -822,27 +811,27 @@ fn PreviewForm(
                     }>{move || t(locale.get(), "install.chooseIcon")}</button>
                     <span class="path">
                         {move || {
-                            form.with(|f| {
-                                if f.icon_path.is_empty() {
-                                    t(locale.get(), "install.noFile").to_owned()
-                                } else {
-                                    f.icon_path.clone()
-                                }
-                            })
+                            form.icon_path()
+                                .with(|path| {
+                                    if path.is_empty() {
+                                        Either::Left(t(locale.get(), "install.noFile"))
+                                    } else {
+                                        Either::Right(path.clone())
+                                    }
+                                })
                         }}
                     </span>
                     {move || {
-                        form.with(|f| !f.icon_path.is_empty())
+                        form.icon_path()
+                            .with(|path| !path.is_empty())
                             .then(|| {
                                 view! {
                                     <button
                                         class="icon-button"
                                         title=move || t(locale.get(), "install.clearIcon")
                                         on:click=move |_| {
-                                            form.update(|f| {
-                                                f.icon_path.clear();
-                                                f.icon_preview = None;
-                                            });
+                                            form.icon_path().update(String::clear);
+                                            form.icon_preview().set(None);
                                         }
                                     >
                                         "×"
@@ -858,9 +847,9 @@ fn PreviewForm(
                         type="text"
                         spellcheck="false"
                         placeholder=move || t(locale.get(), "install.iconNamePlaceholder")
-                        prop:value=move || form.with(|f| f.icon_name.clone())
+                        prop:value=move || form.icon_name().get()
                         on:input=move |event| {
-                            form.update(|f| f.icon_name = event_target_value(&event))
+                            form.icon_name().set(event_target_value(&event));
                         }
                     />
                 </dd>
@@ -869,7 +858,7 @@ fn PreviewForm(
                 <dd>
                     <CategoryTagPicker
                         locale=locale
-                        categories=categories
+                        categories=form.categories()
                         menu_open=cat_menu_open
                         known_categories=known_categories
                     />
@@ -877,7 +866,7 @@ fn PreviewForm(
 
                 <dt>{move || t(locale.get(), "install.mimeTypes")}</dt>
                 <dd>
-                    <MimeTypeEditor locale=locale mime_types=mime_types />
+                    <MimeTypeEditor locale=locale mime_types=form.mime_types() />
                 </dd>
 
                 <dt>{move || t(locale.get(), "install.startupWmClass")}</dt>
@@ -886,9 +875,9 @@ fn PreviewForm(
                         type="text"
                         spellcheck="false"
                         placeholder=move || t(locale.get(), "install.startupWmClassPlaceholder")
-                        prop:value=move || form.with(|f| f.startup_wm_class.clone())
+                        prop:value=move || form.startup_wm_class().get()
                         on:input=move |event| {
-                            form.update(|f| f.startup_wm_class = event_target_value(&event))
+                            form.startup_wm_class().set(event_target_value(&event));
                         }
                     />
                 </dd>
@@ -897,9 +886,9 @@ fn PreviewForm(
                 <dd class="check">
                     <input
                         type="checkbox"
-                        prop:checked=move || form.with(|f| f.terminal)
+                        prop:checked=move || form.terminal().get()
                         on:change=move |event| {
-                            form.update(|f| f.terminal = event_target_checked(&event))
+                            form.terminal().set(event_target_checked(&event));
                         }
                     />
                 </dd>
@@ -907,31 +896,38 @@ fn PreviewForm(
                 <dt>{move || t(locale.get(), "install.replaceExisting")}</dt>
                 <dd>
                     <select
-                        prop:value=move || form.with(|f| f.update_target.clone())
+                        prop:value=move || form.update_target().get()
                         on:change=move |event| {
-                            form.update(|f| f.update_target = event_target_value(&event))
+                            form.update_target().set(event_target_value(&event));
                         }
                     >
                         <option value="">
                             {move || t(locale.get(), "install.replacePlaceholder")}
                         </option>
-                        {if managed_apps.is_empty() {
-                            view! {
-                                <option disabled=true>
-                                    {move || t(locale.get(), "install.noManagedApps")}
-                                </option>
-                            }
-                                .into_any()
-                        } else {
+                        {move || {
                             managed_apps
-                                .iter()
-                                .map(|(id, name)| {
-                                    view! {
-                                        <option value=id.to_string()>{name.to_string()}</option>
+                                .with(|apps| {
+                                    if apps.is_empty() {
+                                        Either::Left(
+                                            view! {
+                                                <option disabled=true>
+                                                    {move || t(locale.get(), "install.noManagedApps")}
+                                                </option>
+                                            },
+                                        )
+                                    } else {
+                                        Either::Right(
+                                            apps
+                                                .iter()
+                                                .map(|(id, name)| {
+                                                    view! {
+                                                        <option value=Arc::clone(id)>{Arc::clone(name)}</option>
+                                                    }
+                                                })
+                                                .collect_view(),
+                                        )
                                     }
                                 })
-                                .collect_view()
-                                .into_any()
                         }}
                     </select>
                 </dd>

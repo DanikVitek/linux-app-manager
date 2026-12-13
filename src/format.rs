@@ -19,8 +19,8 @@ pub fn bytes(size: u64) -> String {
 /// Two-letter placeholder for an application without an icon.
 pub fn initials(name: &str) -> String {
     name.split_whitespace()
-        .filter_map(|word| word.chars().next())
+        .filter_map(|word| word.chars().next().map(char::to_uppercase))
         .take(2)
+        .flatten()
         .collect::<String>()
-        .to_uppercase()
 }

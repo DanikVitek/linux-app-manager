@@ -1,5 +1,7 @@
 //! Reusable desktop category tag picker with unassigned dropdown and sanitized custom input.
 
+use core::borrow::Borrow;
+
 use api_types::{
     AppInfo,
     IndexSet,
@@ -8,6 +10,7 @@ use api_types::{
     sanitize_category,
 };
 use leptos::prelude::*;
+use reactive_stores::Field;
 
 use crate::i18n::{
     Locale,
@@ -18,8 +21,8 @@ use crate::i18n::{
 /// Collect standard Freedesktop categories followed by sorted extra categories already
 /// present on installed applications or supplied in `extra`.
 pub fn collect_known_categories(
-    apps: &[AppInfo],
-    extra: &IndexSet<Box<str>>,
+    apps: &[impl Borrow<AppInfo>],
+    extra: Option<&IndexSet<Box<str>>>,
 ) -> IndexSet<Box<str>> {
     let mut standard: IndexSet<Box<str>> = STANDARD_CATEGORIES
         .iter()
@@ -28,6 +31,7 @@ pub fn collect_known_categories(
     let mut extras: Vec<Box<str>> = Vec::new();
 
     for app in apps {
+        let app = app.borrow();
         let source_cats = if app.desktop_categories.is_empty() {
             &app.categories
         } else {
@@ -47,16 +51,18 @@ pub fn collect_known_categories(
         }
     }
 
-    for cat in extra {
-        if cat.as_ref() == "Other" {
-            continue;
-        }
-        if !contains_ignore_ascii_case(&standard, cat)
-            && !extras
-                .iter()
-                .any(|existing| existing.eq_ignore_ascii_case(cat))
-        {
-            extras.push(cat.clone());
+    if let Some(extra) = extra {
+        for cat in extra {
+            if cat.as_ref() == "Other" {
+                continue;
+            }
+            if !contains_ignore_ascii_case(&standard, cat)
+                && !extras
+                    .iter()
+                    .any(|existing| existing.eq_ignore_ascii_case(cat))
+            {
+                extras.push(cat.clone());
+            }
         }
     }
 
@@ -77,11 +83,11 @@ fn contains_ignore_ascii_case(set: &IndexSet<Box<str>>, needle: &str) -> bool {
 #[component]
 pub fn CategoryTagPicker(
     locale: ReadSignal<Locale>,
-    categories: RwSignal<IndexSet<Box<str>>>,
+    #[prop(into)] categories: Field<IndexSet<Box<str>>>,
     menu_open: RwSignal<bool>,
     known_categories: Memo<IndexSet<Box<str>>>,
 ) -> impl IntoView {
-    let (custom_input, set_custom_input) = signal(String::new());
+    let custom_input = RwSignal::new(String::new());
 
     let add_category = move |category: Box<str>| {
         categories.update(|set| {
@@ -91,14 +97,14 @@ pub fn CategoryTagPicker(
         });
     };
 
-    let remove_category = move |target: Box<str>| {
+    let remove_category = move |target: &str| {
         categories.update(|set| {
-            if set.shift_remove(&target) {
+            if set.shift_remove(target) {
                 return;
             }
             if let Some(index) = set
                 .iter()
-                .position(|existing| existing.eq_ignore_ascii_case(&target))
+                .position(|existing| existing.eq_ignore_ascii_case(target))
             {
                 set.shift_remove_index(index);
             }
@@ -106,31 +112,32 @@ pub fn CategoryTagPicker(
     };
 
     let submit_custom = move || {
-        let raw = custom_input.get_untracked();
-        let Some(clean) = sanitize_category(&raw) else {
+        let Some(clean) = custom_input.with_untracked(|raw| sanitize_category(raw)) else {
             return;
         };
         add_category(clean);
-        set_custom_input.set(String::new());
+        custom_input.update(String::clear);
     };
 
     let unassigned = Memo::new(move |_| {
-        let assigned = categories.get();
-        known_categories
-            .get()
-            .into_iter()
-            .filter(|candidate| !contains_ignore_ascii_case(&assigned, candidate))
-            .collect::<Vec<_>>()
+        categories.with(|assigned| {
+            known_categories.with(|known| {
+                known
+                    .iter()
+                    .filter(|candidate| !contains_ignore_ascii_case(assigned, candidate))
+                    .cloned()
+                    .collect::<Vec<_>>()
+            })
+        })
     });
 
     view! {
         <div class="tag-picker" on:click=|event| event.stop_propagation()>
             <div class="tag-list">
-                <For each=move || categories.get() key=|cat| cat.clone() let:cat>
+                <For each=move || categories.get() key=|cat| cat.clone() let(cat)>
                     {
                         let title = cat.to_string();
                         let label_cat = cat.clone();
-                        let remove_cat = cat.clone();
                         view! {
                             <span class="tag" title=title>
                                 <span>
@@ -140,7 +147,7 @@ pub fn CategoryTagPicker(
                                     type="button"
                                     class="tag-remove"
                                     title=move || t(locale.get(), "install.removeCategory")
-                                    on:click=move |_| remove_category(remove_cat.clone())
+                                    on:click=move |_| remove_category(&cat)
                                 >
                                     "×"
                                 </button>
@@ -153,7 +160,7 @@ pub fn CategoryTagPicker(
                     <button
                         type="button"
                         class="tag-add-btn"
-                        aria-expanded=move || menu_open.get().to_string()
+                        aria-expanded=move || if menu_open.get() { "true" } else { "false" }
                         on:click=move |_| menu_open.update(|open| *open = !*open)
                     >
                         {move || t(locale.get(), "install.addCategory")}
@@ -162,17 +169,16 @@ pub fn CategoryTagPicker(
                     <Show when=move || menu_open.get()>
                         <div class="tag-menu" role="listbox">
                             <div class="tag-options">
-                                <For each=move || unassigned.get() key=|cat| cat.clone() let:cat>
+                                <For each=move || unassigned.get() key=|cat| cat.clone() let(cat)>
                                     {
                                         let id_str = cat.to_string();
                                         let label_cat = cat.clone();
-                                        let click_cat = cat.clone();
                                         view! {
                                             <button
                                                 type="button"
                                                 class="tag-option"
                                                 role="option"
-                                                on:click=move |_| add_category(click_cat.clone())
+                                                on:click=move |_| add_category(cat.clone())
                                             >
                                                 <span>
                                                     {move || {
@@ -209,7 +215,7 @@ pub fn CategoryTagPicker(
                                         let filtered = filter_category_typing(
                                             &event_target_value(&event),
                                         );
-                                        set_custom_input.set(filtered);
+                                        custom_input.set(filtered);
                                     }
                                     on:keydown=move |event| match event.key().as_str() {
                                         "Enter" => {
@@ -226,7 +232,7 @@ pub fn CategoryTagPicker(
                                 <button
                                     type="button"
                                     disabled=move || {
-                                        sanitize_category(&custom_input.get()).is_none()
+                                        custom_input.with(|raw| sanitize_category(raw).is_none())
                                     }
                                     on:click=move |_| submit_custom()
                                 >

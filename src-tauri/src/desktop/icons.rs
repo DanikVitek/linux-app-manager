@@ -37,12 +37,15 @@ pub fn resolve_icon(name: &str) -> Option<PathBuf> {
         let mut themes: Vec<PathBuf> = Vec::new();
         let hicolor = icons_dir.join("hicolor");
         if hicolor.is_dir() {
-            themes.push(hicolor.clone());
+            themes.push(hicolor);
         }
         if let Ok(entries) = std::fs::read_dir(&icons_dir) {
             for entry in entries.flatten() {
+                if entry.file_name() == "hicolor" {
+                    continue;
+                }
                 let path = entry.path();
-                if path != hicolor && path.is_dir() {
+                if path.is_dir() {
                     themes.push(path);
                 }
             }

@@ -1,5 +1,7 @@
 //! Typed wrappers around the Tauri IPC commands.
 
+use std::sync::Arc;
+
 use api_types::{
     AppInfo,
     CommandError,
@@ -72,14 +74,14 @@ fn to_args<T: Serialize>(value: &T) -> Result<JsValue, String> {
 }
 
 fn js_error(value: JsValue) -> String {
-    if let Ok(error) = serde_wasm_bindgen::from_value::<CommandError>(value.clone()) {
-        return error.message.into();
-    }
     if let Some(message) = value.as_string() {
         return message;
     }
-    if let Ok(error) = value.clone().dyn_into::<js_sys::Error>() {
+    if let Some(error) = value.dyn_ref::<js_sys::Error>() {
         return String::from(error.message());
+    }
+    if let Ok(error) = serde_wasm_bindgen::from_value::<CommandError>(value.clone()) {
+        return error.message.into();
     }
     if let Ok(message) = js_sys::Reflect::get(&value, &JsValue::from_str("message"))
         && let Some(text) = message.as_string()
@@ -90,22 +92,22 @@ fn js_error(value: JsValue) -> String {
 }
 
 /// List installed applications.
-pub async fn list_apps() -> Result<Vec<AppInfo>, String> {
+pub async fn list_apps() -> Result<Vec<Arc<AppInfo>>, String> {
     call("list_apps", to_args(&Empty {})?).await
 }
 
 /// Inspect a bundle before installing it.
-pub async fn inspect_install(request: &InstallRequest) -> Result<InstallPreview, String> {
+pub async fn inspect_install(request: &InstallRequest) -> Result<Arc<InstallPreview>, String> {
     call("inspect_install", to_args(&RequestArgs { request })?).await
 }
 
 /// Install a bundle.
-pub async fn install_app(request: &InstallRequest) -> Result<AppInfo, String> {
+pub async fn install_app(request: &InstallRequest) -> Result<Arc<AppInfo>, String> {
     call("install_app", to_args(&RequestArgs { request })?).await
 }
 
 /// Update properties (and optionally rename the `.desktop` file) of an installed application.
-pub async fn update_app(request: &UpdateAppRequest) -> Result<AppInfo, String> {
+pub async fn update_app(request: &UpdateAppRequest) -> Result<Arc<AppInfo>, String> {
     call("update_app", to_args(&UpdateAppArgs { request })?).await
 }
 
@@ -157,7 +159,7 @@ pub async fn pick_icon_file() -> Result<Option<PickedIcon>, String> {
 }
 
 /// Well-known integration paths.
-pub async fn get_locations() -> Result<Vec<(String, String)>, String> {
+pub async fn get_locations() -> Result<Vec<(Arc<str>, Arc<str>)>, String> {
     call("get_locations", to_args(&Empty {})?).await
 }
 

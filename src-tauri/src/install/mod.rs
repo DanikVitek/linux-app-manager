@@ -9,6 +9,7 @@ use std::path::{
     Path,
     PathBuf,
 };
+use std::sync::Arc;
 
 use api_types::{
     AppInfo,
@@ -48,21 +49,21 @@ struct Staging {
 /// Everything learned about a bundle before installing it.
 struct Analysis {
     kind: BundleKind,
-    name: Box<str>,
-    generic_name: Option<Box<str>>,
-    comment: Option<Box<str>>,
-    version: Option<Box<str>>,
+    name: Arc<str>,
+    generic_name: Option<Arc<str>>,
+    comment: Option<Arc<str>>,
+    version: Option<Arc<str>>,
     categories: IndexSet<Box<str>>,
-    mime_types: IndexSet<Box<str>>,
+    mime_types: IndexSet<Arc<str>>,
     terminal: bool,
-    startup_wm_class: Option<Box<str>>,
+    startup_wm_class: Option<Arc<str>>,
     desktop_path: Option<PathBuf>,
     desktop: Option<DesktopFile>,
     icon_path: Option<PathBuf>,
-    executable: Option<Box<str>>,
-    candidates: Vec<Box<str>>,
+    executable: Option<Arc<str>>,
+    candidates: Vec<Arc<str>>,
     payload_size: u64,
-    warnings: Vec<Box<str>>,
+    warnings: Vec<Arc<str>>,
 }
 
 struct Prepared {
@@ -111,20 +112,20 @@ pub fn inspect(
             .map(|path| path.display().to_string().into()),
         warnings: analysis.warnings,
         payload_size: analysis.payload_size,
-        source_sha256: resolved.sha256.clone(),
+        source_sha256: resolved.sha256.into(),
         suggested_update_target,
     })
 }
 
 /// Find an installed application that looks like an update of this bundle.
-fn suggest_update_target(install_root: &Path, name: &str, slug: &str) -> Option<Box<str>> {
+fn suggest_update_target(install_root: &Path, name: &str, slug: &str) -> Option<Arc<str>> {
     let name_lower = name.to_lowercase();
     for manifest in crate::registry::list(install_root) {
         if manifest.id.as_ref() == slug
             || util::slugify(&manifest.name) == slug
             || manifest.name.to_lowercase() == name_lower
         {
-            return Some(manifest.id.clone());
+            return Some(manifest.id);
         }
     }
     None
@@ -146,19 +147,20 @@ pub fn install(
         staging,
         analysis,
     } = prepare(&request, locale)?;
-    let options = &request.options;
+    let options = request.options;
 
-    let id = options
+    let id: Arc<str> = options
         .update_target
         .as_deref()
         .filter(|target| !target.is_empty())
-        .map(str::to_owned)
+        .map(Arc::from)
         .unwrap_or_else(|| {
             unique_id(
                 &util::slugify(&analysis.name),
                 install_root,
                 &resolved.sha256,
             )
+            .into()
         });
 
     let old = crate::registry::find(install_root, &id);
@@ -166,7 +168,7 @@ pub fn install(
     let payload_dir = old
         .as_ref()
         .map(|manifest| manifest.payload_dir.clone())
-        .unwrap_or_else(|| install_root.join(&id));
+        .unwrap_or_else(|| install_root.join(id.as_ref()));
     if !is_update && payload_dir.exists() {
         return Err(Error::msg(format!(
             "application is already installed: {}",
@@ -181,27 +183,28 @@ pub fn install(
         vec![payload_dir.clone()]
     };
     let result = (|| -> Result<AppInfo, Error> {
+        let name_overridden = options.name.is_some();
+        let generic_name_overridden = options.generic_name.is_some();
+        let comment_overridden = options.comment.is_some();
         // Final properties: manual overrides > detected bundle values > old manifest.
-        let name = options
-            .name
-            .clone()
-            .or_else(|| Some(analysis.name.clone()))
-            .or_else(|| old.as_ref().map(|manifest| manifest.name.clone()))
-            .unwrap_or_default();
+        let name: Arc<str> = options.name.map(Arc::from).unwrap_or(analysis.name);
         let version = options
             .version
-            .clone()
-            .or(analysis.version.clone())
-            .or_else(|| old.as_ref().and_then(|manifest| manifest.version.clone()));
+            .map(Arc::from)
+            .or(analysis.version)
+            .or_else(|| {
+                old.as_ref()
+                    .and_then(|manifest| manifest.version.as_ref().map(Arc::clone))
+            });
         let generic_name = options
             .generic_name
-            .clone()
-            .or(analysis.generic_name.clone());
-        let comment = options.comment.clone().or(analysis.comment.clone());
-        let categories = match &options.categories {
+            .map(Arc::from)
+            .or(analysis.generic_name);
+        let comment = options.comment.map(Arc::from).or(analysis.comment);
+        let categories = match options.categories {
             Some(custom) => {
                 let mut sanitized: IndexSet<Box<str>> = IndexSet::with_capacity(custom.len());
-                for raw in custom {
+                for raw in &custom {
                     if let Some(clean) = api_types::sanitize_category(raw)
                         && !sanitized
                             .iter()
@@ -212,57 +215,66 @@ pub fn install(
                 }
                 sanitized
             }
-            None => analysis.categories.clone(),
+            None => analysis.categories,
         };
-        let mime_types = match &options.mime_types {
+        let mime_types = match options.mime_types {
             Some(custom) => {
-                let mut sanitized: IndexSet<Box<str>> = IndexSet::with_capacity(custom.len());
-                for raw in custom {
+                let mut sanitized: IndexSet<Arc<str>> = IndexSet::with_capacity(custom.len());
+                for raw in &custom {
                     if let Some(clean) = api_types::sanitize_mime_type(raw) {
                         sanitized.insert(clean);
                     }
                 }
                 sanitized
             }
-            None => analysis.mime_types.clone(),
+            None => analysis.mime_types,
         };
         let terminal = options.terminal.unwrap_or(analysis.terminal);
         let startup_wm_class = options
             .startup_wm_class
-            .clone()
-            .or(analysis.startup_wm_class.clone());
-        let _ = options
+            .map(Arc::from)
+            .or(analysis.startup_wm_class);
+        let selected_executable = options
             .executable
-            .clone()
-            .or(analysis.executable.clone())
+            .map(Arc::from)
+            .or(analysis.executable)
             .ok_or_else(|| Error::InvalidBundle("no executable selected".into()))?;
 
         // Icon: manual icon file > manual icon name > bundled icon > previous version's icon.
-        let (icon_files, icon_name) = if let Some(icon_path) = &options.icon_path {
-            install_manual_icon(
-                Path::new(icon_path.as_ref()),
-                &id,
-                options.icon_name.as_deref(),
-            )?
-        } else if let Some(manual_icon_name) =
-            options.icon_name.as_deref().filter(|name| !name.is_empty())
-        {
-            (Vec::new(), Some(manual_icon_name.into()))
-        } else if let Some(bundled) = analysis.icon_path.as_deref() {
-            install_icon(Some(bundled), &id)?
-        } else if let Some(old_manifest) = &old {
-            (
-                old_manifest.icon_files.clone(),
-                old_manifest.icon_name.clone(),
-            )
-        } else {
-            (Vec::new(), None)
-        };
+        let (icon_files, icon_name): (Vec<PathBuf>, Option<Arc<str>>) =
+            if let Some(icon_path) = &options.icon_path {
+                let (files, name) = install_manual_icon(
+                    Path::new(icon_path.as_ref()),
+                    &id,
+                    options.icon_name.as_deref(),
+                )?;
+                (files, name.map(Arc::from))
+            } else if let Some(manual_icon_name) =
+                options.icon_name.as_deref().filter(|name| !name.is_empty())
+            {
+                (Vec::new(), Some(Arc::from(manual_icon_name)))
+            } else if let Some(bundled) = analysis.icon_path.as_deref() {
+                let (files, name) = install_icon(Some(bundled), &id)?;
+                (files, name.map(Arc::from))
+            } else if let Some(old_manifest) = &old {
+                (
+                    old_manifest.icon_files.clone(),
+                    old_manifest.icon_name.as_ref().map(Arc::clone),
+                )
+            } else {
+                (Vec::new(), None)
+            };
 
         let existing_bin = old.as_ref().map(|manifest| manifest.bin_link.as_path());
         let (executable, bin_link) = match resolved.kind {
             BundleKind::AppImage => install_appimage(&resolved, &id, &payload_dir, existing_bin)?,
-            _ => install_archive(&staging, &analysis, &id, &payload_dir, existing_bin)?,
+            _ => install_archive(
+                &staging,
+                &selected_executable,
+                &id,
+                &payload_dir,
+                existing_bin,
+            )?,
         };
         if !is_update {
             created.push(bin_link.clone());
@@ -271,11 +283,11 @@ pub fn install(
         let desktop_file = write_desktop(&DesktopSpec {
             id: &id,
             name: &name,
-            name_overridden: options.name.is_some(),
+            name_overridden,
             generic_name: generic_name.as_deref(),
-            generic_name_overridden: options.generic_name.is_some(),
+            generic_name_overridden,
             comment: comment.as_deref(),
-            comment_overridden: options.comment.is_some(),
+            comment_overridden,
             bin_link: &bin_link,
             icon_name: icon_name.as_deref(),
             terminal,
@@ -292,27 +304,27 @@ pub fn install(
             _ => ManifestSource::Archive,
         };
         let icon = icon_name.as_deref().and_then(resolve_icon_data);
-        let bin_link_str: Box<str> = bin_link.display().to_string().into();
+        let bin_link_str: Arc<str> = bin_link.display().to_string().into();
         let manifest = Manifest {
-            id: id.clone().into(),
-            name: name.clone(),
-            version: version.clone(),
+            id: Arc::clone(&id),
+            name: Arc::clone(&name),
+            version: version.as_ref().map(Arc::clone),
             source,
-            source_sha256: resolved.sha256.clone(),
-            source_url: resolved.url.clone(),
-            payload_dir: payload_dir.clone(),
-            executable: executable.clone(),
+            source_sha256: resolved.sha256,
+            source_url: resolved.url,
+            payload_dir,
+            executable,
             bin_link,
             desktop_file: desktop_file.clone(),
             icon_files,
-            icon_name: icon_name.clone(),
+            icon_name: icon_name.as_ref().map(Arc::clone),
             mime_types: mime_types.clone(),
         };
         manifest.write()?;
         crate::registry::update_desktop_database(&paths::applications_dir());
 
         Ok(AppInfo {
-            id: id.clone().into(),
+            id,
             name,
             generic_name,
             comment,
@@ -325,7 +337,7 @@ pub fn install(
                 _ => AppSource::ManagedArchive,
             },
             version,
-            executable: Some(bin_link_str.clone()),
+            executable: Some(Arc::clone(&bin_link_str)),
             mime_types,
             default_mime_types: IndexSet::new(),
             terminal,
@@ -351,10 +363,10 @@ pub fn install(
     result
 }
 
-fn resolve_icon_data(name: &str) -> Option<Box<str>> {
+fn resolve_icon_data(name: &str) -> Option<Arc<str>> {
     icons::resolve_icon(name)
         .and_then(|path| icons::data_url(&path))
-        .map(|s| s.into())
+        .map(Arc::from)
 }
 
 /// Copy a user-provided icon file into the hicolor theme.
@@ -511,11 +523,12 @@ fn analyze(
     };
     let executable = options
         .executable
-        .clone()
+        .as_deref()
         .filter(|candidate| {
-            candidates.contains(candidate) || root.join(candidate.as_ref()).is_file()
+            candidates.iter().any(|c| c.as_ref() == *candidate) || root.join(candidate).is_file()
         })
-        .or_else(|| candidates.first().cloned());
+        .map(Arc::from)
+        .or_else(|| candidates.first().map(Arc::clone));
     if executable.is_none() {
         return Err(Error::InvalidBundle(
             "no executable found in the bundle".into(),
@@ -528,7 +541,7 @@ fn analyze(
                 candidates.len(),
                 executable.as_deref().unwrap_or_default()
             )
-            .into_boxed_str(),
+            .into(),
         );
     }
 
@@ -641,12 +654,12 @@ fn find_bundle_icon(root: &Path, desktop_icon: Option<&str>, name: &str) -> Opti
     scored.into_iter().next().map(|(_, path)| path)
 }
 
-fn executable_candidates(root: &Path, name: &str, desktop_exec: Option<&str>) -> Vec<Box<str>> {
+fn executable_candidates(root: &Path, name: &str, desktop_exec: Option<&str>) -> Vec<Arc<str>> {
     use std::os::unix::fs::PermissionsExt as _;
 
     let slug = util::slugify(name);
     let exec_program = desktop_exec.and_then(entry::exec_program);
-    let mut scored: Vec<(i32, Box<str>)> = Vec::new();
+    let mut scored: Vec<(i32, Arc<str>)> = Vec::new();
     for walked in WalkDir::new(root)
         .max_depth(8)
         .follow_links(false)
@@ -720,7 +733,7 @@ fn executable_candidates(root: &Path, name: &str, desktop_exec: Option<&str>) ->
         }
     }
     scored.sort_by(|left, right| right.0.cmp(&left.0).then(left.1.cmp(&right.1)));
-    let mut result: Vec<Box<str>> = Vec::new();
+    let mut result: Vec<Arc<str>> = Vec::new();
     for relative in scored.into_iter().map(|(_, r)| r) {
         if !result.contains(&relative) {
             result.push(relative);
@@ -781,16 +794,12 @@ fn install_appimage(
 
 fn install_archive(
     staging: &Staging,
-    analysis: &Analysis,
+    relative: &str,
     id: &str,
     payload_dir: &Path,
     existing_bin: Option<&Path>,
 ) -> Result<(PathBuf, PathBuf), Error> {
     copy_tree(&staging.root, payload_dir)?;
-    let relative = analysis
-        .executable
-        .as_deref()
-        .ok_or_else(|| Error::InvalidBundle("no executable selected".into()))?;
     let executable = payload_dir.join(relative);
     if !executable.starts_with(payload_dir) || !executable.is_file() {
         return Err(Error::InvalidBundle(
@@ -940,7 +949,7 @@ struct DesktopSpec<'a> {
     icon_name: Option<&'a str>,
     terminal: bool,
     categories: &'a IndexSet<Box<str>>,
-    mime_types: &'a IndexSet<Box<str>>,
+    mime_types: &'a IndexSet<Arc<str>>,
     startup_wm_class: Option<&'a str>,
     desktop: Option<&'a DesktopFile>,
     executable: &'a Path,
@@ -1184,12 +1193,12 @@ mod tests {
                     options: InstallOptions::default(),
                 };
                 let first = install(&install_root, None, request.clone()).unwrap();
-                let id = first.id.clone();
+                let id = Arc::clone(&first.id);
 
                 // Update in place with a manually overridden name.
                 let options = InstallOptions {
                     name: Some("Renamed App".into()),
-                    update_target: Some(id.clone()),
+                    update_target: Some(Box::from(id.as_ref())),
                     ..Default::default()
                 };
                 let request = InstallRequest {
@@ -1256,7 +1265,7 @@ mod tests {
                     options: InstallOptions::default(),
                 };
                 let first = install(&install_root, None, request).unwrap();
-                let id = first.id.clone();
+                let id = Arc::clone(&first.id);
                 let manifest = crate::registry::find(&install_root, &id).unwrap();
                 assert!(!manifest.icon_files.is_empty());
                 let icon_name = manifest.icon_name.clone().unwrap();
@@ -1264,7 +1273,7 @@ mod tests {
                 // Second bundle has no icon: the previous icon must be kept.
                 let plain = make_plain_bundle(root);
                 let options = InstallOptions {
-                    update_target: Some(id.clone()),
+                    update_target: Some(Box::from(id.as_ref())),
                     ..Default::default()
                 };
                 let request = InstallRequest {
@@ -1379,7 +1388,7 @@ mod tests {
                     comment: Some("Custom comment".into()),
                     icon_name: Some("utilities-terminal".into()),
                     categories: Some(IndexSet::from([Box::from("Game")])),
-                    mime_types: Some(IndexSet::from([Box::from("x-scheme-handler/custom")])),
+                    mime_types: Some(IndexSet::from([Arc::from("x-scheme-handler/custom")])),
                     terminal: Some(true),
                     ..Default::default()
                 };

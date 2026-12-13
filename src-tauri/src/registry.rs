@@ -4,6 +4,7 @@ use std::path::{
     Path,
     PathBuf,
 };
+use std::sync::Arc;
 
 use api_types::IndexSet;
 use serde::{
@@ -26,9 +27,9 @@ pub enum ManifestSource {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Manifest {
-    pub id: Box<str>,
-    pub name: Box<str>,
-    pub version: Option<Box<str>>,
+    pub id: Arc<str>,
+    pub name: Arc<str>,
+    pub version: Option<Arc<str>>,
     pub source: ManifestSource,
     pub source_sha256: Box<str>,
     pub source_url: Option<Box<str>>,
@@ -39,9 +40,9 @@ pub struct Manifest {
     pub icon_files: Vec<PathBuf>,
     /// Icon basename used in the desktop entry, if any.
     #[serde(default)]
-    pub icon_name: Option<Box<str>>,
+    pub icon_name: Option<Arc<str>>,
     #[serde(default)]
-    pub mime_types: IndexSet<Box<str>>,
+    pub mime_types: IndexSet<Arc<str>>,
 }
 
 impl Manifest {

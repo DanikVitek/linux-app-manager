@@ -47,8 +47,8 @@ pub fn list_packages(
         packages.extend(text.lines().filter_map(|line| {
             let (name, version) = line.split_once(' ')?;
             Some(SystemPackage {
-                name: name.to_owned().into(),
-                version: Some(version.to_owned().into()),
+                name: name.into(),
+                version: Some(version.into()),
                 summary: None,
                 manager: "pacman".into(),
                 installed: true,
@@ -107,10 +107,10 @@ fn parse_tabbed(text: &str, manager: &str, installed: bool) -> Vec<SystemPackage
             let version = parts.next().map(str::trim).filter(|part| !part.is_empty());
             let summary = parts.next().map(str::trim).filter(|part| !part.is_empty());
             Some(SystemPackage {
-                name: name.to_owned().into(),
+                name: name.into(),
                 version: version.map(Into::into),
                 summary: summary.map(Into::into),
-                manager: manager.to_owned().into(),
+                manager: manager.into(),
                 installed,
             })
         })

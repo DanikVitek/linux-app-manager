@@ -1,11 +1,14 @@
 //! Reusable MIME type / URI scheme list editor.
 
+use std::sync::Arc;
+
 use api_types::{
     IndexSet,
     MAX_MIME_TYPE_LEN,
     sanitize_mime_type,
 };
 use leptos::prelude::*;
+use reactive_stores::Field;
 
 use crate::i18n::{
     Locale,
@@ -16,24 +19,23 @@ use crate::i18n::{
 #[component]
 pub fn MimeTypeEditor(
     locale: ReadSignal<Locale>,
-    mime_types: RwSignal<IndexSet<Box<str>>>,
+    #[prop(into)] mime_types: Field<IndexSet<Arc<str>>>,
 ) -> impl IntoView {
-    let (draft, set_draft) = signal(String::new());
+    let draft = RwSignal::new(String::new());
 
     let add_mime = move || {
-        let raw = draft.get_untracked();
-        let Some(clean) = sanitize_mime_type(&raw) else {
+        let Some(clean) = draft.with_untracked(|raw| sanitize_mime_type(raw)) else {
             return;
         };
         mime_types.update(|set| {
             set.insert(clean);
         });
-        set_draft.set(String::new());
+        draft.update(String::clear);
     };
 
-    let remove_mime = move |target: Box<str>| {
+    let remove_mime = move |target: &str| {
         mime_types.update(|set| {
-            set.shift_remove(&target);
+            set.shift_remove(target);
         });
     };
 
@@ -41,18 +43,17 @@ pub fn MimeTypeEditor(
         <div class="mime-editor">
             <Show when=move || !mime_types.with(IndexSet::is_empty)>
                 <div class="tag-list">
-                    <For each=move || mime_types.get() key=|mime| mime.clone() let:mime>
+                    <For each=move || mime_types.get() key=Arc::clone let(mime)>
                         {
-                            let label = mime.to_string();
-                            let to_remove = mime.clone();
+                            let to_remove = Arc::clone(&mime);
                             view! {
                                 <span class="tag mono">
-                                    <span>{label}</span>
+                                    <span>{mime}</span>
                                     <button
                                         type="button"
                                         class="tag-remove"
                                         title=move || t(locale.get(), "install.removeMimeType")
-                                        on:click=move |_| remove_mime(to_remove.clone())
+                                        on:click=move |_| remove_mime(&to_remove)
                                     >
                                         "×"
                                     </button>
@@ -72,7 +73,7 @@ pub fn MimeTypeEditor(
                     prop:value=move || draft.get()
                     on:input=move |event| {
                         let filtered = filter_mime_typing(&event_target_value(&event));
-                        set_draft.set(filtered);
+                        draft.set(filtered);
                     }
                     on:keydown=move |event| {
                         if event.key() == "Enter" {
@@ -83,7 +84,7 @@ pub fn MimeTypeEditor(
                 />
                 <button
                     type="button"
-                    disabled=move || sanitize_mime_type(&draft.get()).is_none()
+                    disabled=move || draft.with(|raw| sanitize_mime_type(raw).is_none())
                     on:click=move |_| add_mime()
                 >
                     {move || t(locale.get(), "install.addCustomCategory")}

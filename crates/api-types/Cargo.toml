@@ -6,7 +6,7 @@ license.workspace = true
 
 [dependencies]
 indexmap = { workspace = true, features = ["serde"] }
-serde = { workspace = true, features = ["derive"] }
+serde = { workspace = true, features = ["derive", "rc"] }
 
 [dev-dependencies]
 proptest = { workspace = true }

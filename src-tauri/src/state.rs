@@ -1,5 +1,7 @@
 //! Shared runtime state managed by Tauri.
 
+use std::sync::Arc;
+
 use api_types::Settings;
 use hashbrown::HashMap;
 use parking_lot::{
@@ -12,7 +14,7 @@ use crate::settings;
 /// State shared by all commands.
 pub struct AppState {
     settings: RwLock<Settings>,
-    icon_cache: Mutex<HashMap<String, Option<Box<str>>>>,
+    icon_cache: Mutex<HashMap<Box<str>, Option<Arc<str>>>>,
     launch_install_target: Mutex<Option<Box<str>>>,
 }
 
@@ -50,20 +52,18 @@ impl AppState {
 
     /// Resolved installation root.
     pub fn install_root(&self) -> Result<std::path::PathBuf, crate::error::Error> {
-        let root = self.settings.read().install_root.clone();
-        settings::resolve_install_root(root.as_deref())
+        let settings = self.settings.read();
+        settings::resolve_install_root(settings.install_root.as_deref())
     }
 
     /// Look up a cached icon data URL.
-    pub fn cached_icon(&self, key: &str) -> Option<Option<Box<str>>> {
+    pub fn cached_icon(&self, key: &str) -> Option<Option<Arc<str>>> {
         self.icon_cache.lock().get(key).cloned()
     }
 
     /// Cache an icon data URL.
-    pub fn cache_icon(&self, key: &str, value: Option<&str>) {
-        self.icon_cache
-            .lock()
-            .insert(key.to_owned(), value.map(|v| v.into()));
+    pub fn cache_icon(&self, key: &str, value: Option<Arc<str>>) {
+        self.icon_cache.lock().insert(Box::from(key), value);
     }
 
     /// Remove a cached icon entry so it is reloaded from disk next time.

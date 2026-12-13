@@ -1,6 +1,12 @@
 //! Main application shell: navigation, application list and details panel.
 
+use core::hash::{
+    Hash as _,
+    Hasher as _,
+};
 use std::collections::BTreeMap;
+use std::hash::DefaultHasher;
+use std::sync::Arc;
 
 use api_types::{
     AppInfo,
@@ -10,9 +16,14 @@ use api_types::{
     extra_categories,
     standard_categories,
 };
-use leptos::either::either;
+use leptos::either::{
+    Either,
+    EitherOf3,
+    either,
+};
 use leptos::prelude::*;
 use leptos::task::spawn_local;
+use leptos_use_signal_debounce_throttle::signal_debounced;
 
 use crate::components::edit_dialog::EditAppDialog;
 use crate::components::install_dialog::InstallDialog;
@@ -26,6 +37,8 @@ use crate::{
     api,
     format,
 };
+
+const SEARCH_DEBOUNCE_MS: f64 = 150.0;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Section {
@@ -48,46 +61,58 @@ enum CategoryFilter {
     Extra(Box<str>),
 }
 
+/// Lightweight fingerprint of the fields rendered by [`AppRow`] so `<For>` re-renders
+/// in-place edits without cloning multi-KB base64 icons or strings into the key.
+fn row_fingerprint(app: &AppInfo) -> u64 {
+    let mut hasher = DefaultHasher::new();
+    app.name.hash(&mut hasher);
+    app.comment.hash(&mut hasher);
+    app.generic_name.hash(&mut hasher);
+    app.version.hash(&mut hasher);
+    app.icon.hash(&mut hasher);
+    app.managed.hash(&mut hasher);
+    hasher.finish()
+}
+
 #[component]
 fn MainApp(
-    apps: RwSignal<Vec<AppInfo>>,
+    apps: RwSignal<Vec<Arc<AppInfo>>>,
     settings: RwSignal<Settings>,
     locale: RwSignal<Locale>,
-    locations: ReadSignal<Vec<(String, String)>>,
+    locations: ReadSignal<Vec<(Arc<str>, Arc<str>)>>,
     reload_apps: Callback<()>,
     reload_locations: Callback<()>,
     error: RwSignal<Option<String>>,
 ) -> impl IntoView {
-    let (query, set_query) = signal(String::new());
-    let (section, set_section) = signal(Section::Installed);
-    let selected_id = RwSignal::new(Option::<Box<str>>::None);
-    let (category_filter, set_category_filter) = signal(Option::<CategoryFilter>::None);
+    let query = RwSignal::new(String::new());
+    let debounced_query: Signal<String> = signal_debounced(query, SEARCH_DEBOUNCE_MS);
+    let section = RwSignal::new(Section::Installed);
+    let selected_id = RwSignal::new(Option::<Arc<str>>::None);
+    let category_filter = RwSignal::new(Option::<CategoryFilter>::None);
     let extra_categories_open = RwSignal::new(false);
     let extra_category_query = RwSignal::new(String::new());
+    let debounced_extra_query: Signal<String> =
+        signal_debounced(extra_category_query, SEARCH_DEBOUNCE_MS);
     let install_open = RwSignal::new(false);
-    let edit_target = RwSignal::new(Option::<AppInfo>::None);
-    let busy_app = RwSignal::new(Option::<Box<str>>::None);
-    let setting_mime = RwSignal::new(Option::<(Box<str>, Box<str>)>::None);
+    let edit_target = RwSignal::new(Option::<Arc<AppInfo>>::None);
+    let busy_app = RwSignal::new(Option::<Arc<str>>::None);
+    let setting_mime = RwSignal::new(Option::<(Arc<str>, Arc<str>)>::None);
 
     let on_settings_saved = Callback::new(move |()| {
         reload_apps.run(());
         reload_locations.run(());
     });
 
-    let on_uninstall = Callback::new(move |id: Box<str>| {
-        if busy_app.get_untracked().is_some() {
+    let on_uninstall = Callback::new(move |id: Arc<str>| {
+        if busy_app.with_untracked(Option::is_some) {
             return;
         }
-        busy_app.set(Some(id.clone()));
+        busy_app.set(Some(Arc::clone(&id)));
         spawn_local(async move {
             match api::uninstall_app(&id).await {
                 Ok(()) => {
                     apps.update(|list| list.retain(|app| app.id != id));
-                    if selected_id
-                        .get_untracked()
-                        .as_deref()
-                        .is_some_and(|cur| cur == id.as_ref())
-                    {
+                    if selected_id.with_untracked(|cur| cur.as_deref() == Some(&*id)) {
                         selected_id.set(None);
                     }
                     reload_apps.run(());
@@ -98,14 +123,14 @@ fn MainApp(
         });
     });
 
-    let on_rename_binary = Callback::new(move |id: Box<str>| {
-        if busy_app.get_untracked().is_some() {
+    let on_rename_binary = Callback::new(move |id: Arc<str>| {
+        if busy_app.with_untracked(Option::is_some) {
             return;
         }
-        busy_app.set(Some(id.clone()));
+        busy_app.set(Some(Arc::clone(&id)));
         spawn_local(async move {
             let request = UpdateAppRequest {
-                id: id.clone(),
+                id: Arc::clone(&id),
                 rename_binary: true,
                 ..Default::default()
             };
@@ -124,20 +149,26 @@ fn MainApp(
         });
     });
 
-    let on_set_default = Callback::new(move |(id, mime): (Box<str>, Box<str>)| {
-        if setting_mime.get_untracked().is_some() {
+    let on_set_default = Callback::new(move |(id, mime): (Arc<str>, Arc<str>)| {
+        if setting_mime.with_untracked(Option::is_some) {
             return;
         }
-        setting_mime.set(Some((id.clone(), mime.clone())));
+        setting_mime.set(Some((Arc::clone(&id), Arc::clone(&mime))));
         spawn_local(async move {
             match api::set_default_handler(&id, &mime).await {
                 Ok(()) => {
                     apps.update(|list| {
                         for app in list.iter_mut() {
                             if app.id == id {
-                                app.default_mime_types.insert(mime.clone());
-                            } else {
-                                app.default_mime_types.shift_remove(mime.as_ref());
+                                if !app.default_mime_types.contains(mime.as_ref()) {
+                                    Arc::make_mut(app)
+                                        .default_mime_types
+                                        .insert(Arc::clone(&mime));
+                                }
+                            } else if app.default_mime_types.contains(mime.as_ref()) {
+                                Arc::make_mut(app)
+                                    .default_mime_types
+                                    .shift_remove(mime.as_ref());
                             }
                         }
                     });
@@ -150,8 +181,14 @@ fn MainApp(
     });
 
     let selected = Memo::new(move |_| {
-        let id = selected_id.get()?;
-        apps.get().into_iter().find(|app| app.id == id)
+        selected_id.with(|id| {
+            let id = id.as_deref()?;
+            apps.with(|apps| {
+                apps.iter()
+                    .find(|app| app.id.as_ref() == id)
+                    .map(Arc::clone)
+            })
+        })
     });
 
     let active_view = Memo::new(move |_| match section.get() {
@@ -161,85 +198,95 @@ fn MainApp(
     });
 
     let filtered = Memo::new(move |_| {
-        let query = query.get().to_lowercase();
+        let query = debounced_query.with(|q| q.to_lowercase());
         let managed_only = section.get() == Section::Managed;
-        let category = category_filter.get();
-        apps.get()
-            .into_iter()
-            .filter(|app| {
-                let matches_category = match category.as_ref() {
-                    None => true,
-                    Some(CategoryFilter::Standard(wanted)) => {
-                        app.categories.contains(wanted.as_ref())
-                    }
-                    Some(CategoryFilter::Extra(wanted)) => {
-                        app.desktop_categories.contains(wanted.as_ref())
-                    }
-                };
-                (!managed_only || app.managed)
-                    && matches_category
-                    && (query.is_empty()
-                        || app.name.to_lowercase().contains(&query)
-                        || app.id.to_lowercase().contains(&query)
-                        || app
-                            .comment
-                            .as_deref()
-                            .is_some_and(|comment| comment.to_lowercase().contains(&query))
-                        || app
-                            .generic_name
-                            .as_deref()
-                            .is_some_and(|name| name.to_lowercase().contains(&query)))
+        category_filter.with(|category| {
+            apps.with(|apps| {
+                apps.iter()
+                    .filter(|app| {
+                        let matches_category = match category {
+                            None => true,
+                            Some(CategoryFilter::Standard(wanted)) => {
+                                app.categories.contains(wanted.as_ref())
+                            }
+                            Some(CategoryFilter::Extra(wanted)) => {
+                                app.desktop_categories.contains(wanted.as_ref())
+                            }
+                        };
+                        (!managed_only || app.managed)
+                            && matches_category
+                            && (query.is_empty()
+                                || app.name.to_lowercase().contains(&query)
+                                || app.id.to_lowercase().contains(&query)
+                                || app
+                                    .comment
+                                    .as_deref()
+                                    .is_some_and(|comment| comment.to_lowercase().contains(&query))
+                                || app
+                                    .generic_name
+                                    .as_deref()
+                                    .is_some_and(|name| name.to_lowercase().contains(&query)))
+                    })
+                    .map(Arc::clone)
+                    .collect::<Vec<_>>()
             })
-            .collect::<Vec<_>>()
+        })
     });
 
     let grouped = Memo::new(move |_| {
-        let mut groups: BTreeMap<Box<str>, Vec<AppInfo>> = BTreeMap::new();
-        if settings.get().group_by_category {
-            for app in filtered.get() {
-                let category = app
-                    .categories
-                    .first()
-                    .cloned()
-                    .unwrap_or_else(|| "Other".into());
-                groups.entry(category).or_default().push(app);
-            }
+        let mut groups: BTreeMap<Box<str>, Vec<Arc<AppInfo>>> = BTreeMap::new();
+        if settings.with(|s| s.group_by_category) {
+            filtered.with(|filtered| {
+                for app in filtered {
+                    let category = app.categories.first().map(Box::as_ref).unwrap_or("Other");
+                    if let Some(bucket) = groups.get_mut(category) {
+                        bucket.push(Arc::clone(app));
+                    } else {
+                        groups.insert(Box::from(category), vec![Arc::clone(app)]);
+                    }
+                }
+            });
         } else {
             let items = filtered.get();
             if !items.is_empty() {
-                groups.insert("".into(), items);
+                groups.insert(Box::from(""), items);
             }
         }
         groups
     });
 
-    let category_options = Memo::new(move |_| standard_categories(&apps.get()));
+    let category_options = Memo::new(move |_| apps.with(|apps| standard_categories(apps)));
 
-    let extra_category_options = Memo::new(move |_| extra_categories(&apps.get()));
+    let extra_category_options = Memo::new(move |_| apps.with(|apps| extra_categories(apps)));
 
     let filtered_extra_categories = Memo::new(move |_| {
-        let filter = extra_category_query.get().trim().to_lowercase();
-        let all = extra_category_options.get();
+        let filter = debounced_extra_query.with(|q| q.trim().to_lowercase());
         if filter.is_empty() {
-            all
+            extra_category_options.get()
         } else {
-            all.into_iter()
-                .filter(|cat| cat.to_lowercase().contains(&filter))
-                .collect()
+            extra_category_options.with(|all| {
+                all.iter()
+                    .filter(|cat| cat.to_lowercase().contains(&filter))
+                    .cloned()
+                    .collect()
+            })
         }
     });
 
     Effect::new(move |_| {
-        let standard = category_options.get();
-        let extras = extra_category_options.get();
-        match category_filter.get_untracked() {
-            Some(CategoryFilter::Standard(current)) if !standard.contains(&current) => {
-                set_category_filter.set(None);
+        category_options.track();
+        extra_category_options.track();
+        let should_clear = category_filter.with_untracked(|filter| match filter {
+            Some(CategoryFilter::Standard(current)) => {
+                category_options.with_untracked(|standard| !standard.contains(current))
             }
-            Some(CategoryFilter::Extra(current)) if !extras.contains(&current) => {
-                set_category_filter.set(None);
+            Some(CategoryFilter::Extra(current)) => {
+                extra_category_options.with_untracked(|extras| !extras.contains(current))
             }
-            _ => {}
+            None => false,
+        });
+        if should_clear {
+            category_filter.set(None);
         }
     });
 
@@ -249,7 +296,7 @@ fn MainApp(
                 class="nav-item"
                 class:active=move || section.get() == target
                 on:click=move |_| {
-                    set_section.set(target);
+                    section.set(target);
                     if matches!(target, Section::Installed | Section::Managed) {
                         reload_apps.run(());
                     }
@@ -285,47 +332,52 @@ fn MainApp(
                     <Show when=show_list>
                         <button
                             class="chip"
-                            class:active=move || category_filter.get().is_none()
-                            on:click=move |_| set_category_filter.set(None)
+                            class:active=move || category_filter.with(Option::is_none)
+                            on:click=move |_| category_filter.set(None)
                         >
                             {move || t(locale.get(), "category.all")}
                         </button>
                         <For
                             each=move || category_options.get()
                             key=|category| category.clone()
-                            let:category
+                            let(category)
                         >
                             {
                                 let for_active = category.clone();
                                 let for_click = category.clone();
-                                let for_label = category.clone();
                                 view! {
                                     <button
                                         class="chip"
                                         class:active=move || {
-                                            matches!(
-                                                category_filter.get(),
-                                                Some(CategoryFilter::Standard(ref it))
-                                                if it.as_ref() == for_active.as_ref()
-                                            )
+                                            category_filter
+                                                .with(|filter| {
+                                                    matches!(
+                                                        filter,
+                                                        Some(CategoryFilter::Standard(it))
+                                                        if *it == for_active
+                                                    )
+                                                })
                                         }
                                         on:click=move |_| {
-                                            set_category_filter
-                                                .set(Some(CategoryFilter::Standard(for_click.clone())))
+                                            category_filter
+                                                .set(Some(CategoryFilter::Standard(for_click.clone())));
                                         }
                                     >
                                         {move || {
-                                            t(locale.get(), &format!("category.{for_label}"))
+                                            t(locale.get(), &format!("category.{category}"))
                                         }}
                                     </button>
                                 }
                             }
                         </For>
-                        <Show when=move || !extra_category_options.with(Vec::is_empty)>
+                        <Show when=move || extra_category_options.with(|it| !it.is_empty())>
                             <button
                                 class="chip chip-toggle"
                                 class:active=move || {
-                                    matches!(category_filter.get(), Some(CategoryFilter::Extra(_)))
+                                    category_filter
+                                        .with(|filter| {
+                                            matches!(filter, Some(CategoryFilter::Extra(_)))
+                                        })
                                 }
                                 aria-expanded=move || {
                                     if extra_categories_open.get() { "true" } else { "false" }
@@ -336,7 +388,9 @@ fn MainApp(
                             >
                                 <span>{move || t(locale.get(), "category.more")}</span>
                                 <span class="chip-toggle-meta">
-                                    <span>{move || extra_category_options.with(Vec::len)}</span>
+                                    <span>
+                                        {move || extra_category_options.with(|it| it.len())}
+                                    </span>
                                     <span>
                                         {move || {
                                             if extra_categories_open.get() { "▾" } else { "▸" }
@@ -346,20 +400,24 @@ fn MainApp(
                             </button>
                             {move || {
                                 (!extra_categories_open.get())
-                                    .then(|| match category_filter.get() {
-                                        Some(CategoryFilter::Extra(active)) => {
-                                            Some(
-                                                view! {
-                                                    <button
-                                                        class="chip active"
-                                                        on:click=move |_| extra_categories_open.set(true)
-                                                    >
-                                                        {active.to_string()}
-                                                    </button>
-                                                },
-                                            )
-                                        }
-                                        _ => None,
+                                    .then(|| {
+                                        category_filter
+                                            .with(|filter| match filter {
+                                                Some(CategoryFilter::Extra(active)) => {
+                                                    let label = active.to_string();
+                                                    Some(
+                                                        view! {
+                                                            <button
+                                                                class="chip active"
+                                                                on:click=move |_| extra_categories_open.set(true)
+                                                            >
+                                                                {label}
+                                                            </button>
+                                                        },
+                                                    )
+                                                }
+                                                _ => None,
+                                            })
                                     })
                                     .flatten()
                             }}
@@ -373,34 +431,38 @@ fn MainApp(
                                         }
                                         prop:value=move || extra_category_query.get()
                                         on:input=move |event| {
-                                            extra_category_query.set(event_target_value(&event))
+                                            extra_category_query.set(event_target_value(&event));
                                         }
                                     />
                                     <div class="extra-categories-list">
                                         <For
                                             each=move || filtered_extra_categories.get()
                                             key=|category| category.clone()
-                                            let:category
+                                            let(category)
                                         >
                                             {
                                                 let for_active = category.clone();
                                                 let for_click = category.clone();
+                                                let label = String::from(category);
                                                 view! {
                                                     <button
                                                         class="chip"
                                                         class:active=move || {
-                                                            matches!(
-                                                                category_filter.get(),
-                                                                Some(CategoryFilter::Extra(ref it))
-                                                                if it.as_ref() == for_active.as_ref()
-                                                            )
+                                                            category_filter
+                                                                .with(|it| {
+                                                                    matches!(
+                                                                        it,
+                                                                        Some(CategoryFilter::Extra(it))
+                                                                        if *it == for_active
+                                                                    )
+                                                                })
                                                         }
                                                         on:click=move |_| {
-                                                            set_category_filter
-                                                                .set(Some(CategoryFilter::Extra(for_click.clone())))
+                                                            category_filter
+                                                                .set(Some(CategoryFilter::Extra(for_click.clone())));
                                                         }
                                                     >
-                                                        {category.to_string()}
+                                                        {label}
                                                     </button>
                                                 }
                                             }
@@ -428,7 +490,7 @@ fn MainApp(
                                         placeholder=move || t(locale.get(), "search.placeholder")
                                         prop:value=move || query.get()
                                         on:input=move |event| {
-                                            set_query.set(event_target_value(&event))
+                                            query.set(event_target_value(&event));
                                         }
                                     />
                                     <button on:click=move |_| {
@@ -469,11 +531,10 @@ fn MainApp(
                                             grouped.with(|map| map.keys().cloned().collect::<Vec<_>>())
                                         }
                                         key=|category| category.clone()
-                                        let:category
+                                        let(category)
                                     >
                                         {
                                             let cat_for_items = category.clone();
-                                            let cat_for_label = category.clone();
                                             let show_header = !category.is_empty();
                                             view! {
                                                 <section class="app-group">
@@ -482,7 +543,7 @@ fn MainApp(
                                                             view! {
                                                                 <h2 class="group-title">
                                                                     {move || {
-                                                                        t(locale.get(), &format!("category.{cat_for_label}"))
+                                                                        t(locale.get(), &format!("category.{category}"))
                                                                     }}
                                                                 </h2>
                                                             }
@@ -494,18 +555,8 @@ fn MainApp(
                                                                     map.get(&cat_for_items).cloned().unwrap_or_default()
                                                                 })
                                                             }
-                                                            key=|app| {
-                                                                (
-                                                                    app.id.clone(),
-                                                                    app.name.clone(),
-                                                                    app.comment.clone(),
-                                                                    app.generic_name.clone(),
-                                                                    app.version.clone(),
-                                                                    app.icon.clone(),
-                                                                    app.managed,
-                                                                )
-                                                            }
-                                                            let:app
+                                                            key=|app| (Arc::clone(&app.id), row_fingerprint(app))
+                                                            let(app)
                                                         >
                                                             <AppRow
                                                                 app=app
@@ -578,10 +629,10 @@ fn MainApp(
 
 #[component]
 pub fn App() -> impl IntoView {
-    let apps = RwSignal::new(Vec::<AppInfo>::new());
+    let apps = RwSignal::new(Vec::<Arc<AppInfo>>::new());
     let settings = RwSignal::new(Settings::default());
     let locale = RwSignal::new(Locale::EnUs);
-    let (locations, set_locations) = signal(Vec::<(String, String)>::new());
+    let locations = RwSignal::new(Vec::<(Arc<str>, Arc<str>)>::new());
     let error = RwSignal::new(Option::<String>::None);
     let boot_ready = RwSignal::new(false);
     let standalone_install_target = RwSignal::new(Option::<Box<str>>::None);
@@ -603,7 +654,7 @@ pub fn App() -> impl IntoView {
     let reload_locations = Callback::new(move |()| {
         spawn_local(async move {
             match api::get_locations().await {
-                Ok(found) => set_locations.set(found),
+                Ok(found) => locations.set(found),
                 Err(message) => error.set(Some(message)),
             }
         });
@@ -628,10 +679,10 @@ pub fn App() -> impl IntoView {
                 Ok(stored) => {
                     let tag = stored
                         .locale
-                        .clone()
-                        .or(system_locale.map(|s| s.into()))
+                        .as_deref()
+                        .or(system_locale.as_deref())
                         .unwrap_or_default();
-                    locale.set(Locale::from_tag(&tag));
+                    locale.set(Locale::from_tag(tag));
                     settings.set(stored);
                 }
                 Err(message) => error.set(Some(message)),
@@ -648,72 +699,73 @@ pub fn App() -> impl IntoView {
         });
     });
 
-    view! {
-        {move || {
-            if !boot_ready.get() {
-                view! { <div class="boot-screen"></div> }.into_any()
-            } else if let Some(target) = standalone_install_target.get() {
-                view! {
-                    <div class="standalone-shell">
-                        <InstallDialog
-                            open=standalone_open
-                            locale=locale.read_only()
-                            apps=apps
-                            reload_apps=reload_apps
-                            initial_source=target
-                            standalone=true
-                            on_open_library=on_open_library
-                        />
-                    </div>
-                }
-                    .into_any()
-            } else {
-                view! {
-                    <MainApp
+    move || {
+        if !boot_ready.get() {
+            EitherOf3::A(view! { <div class="boot-screen"></div> })
+        } else if let Some(target) = standalone_install_target.get() {
+            EitherOf3::B(view! {
+                <div class="standalone-shell">
+                    <InstallDialog
+                        open=standalone_open
+                        locale=locale.read_only()
                         apps=apps
-                        settings=settings
-                        locale=locale
-                        locations=locations
                         reload_apps=reload_apps
-                        reload_locations=reload_locations
-                        error=error
+                        initial_source=target
+                        standalone=true
+                        on_open_library=on_open_library
                     />
-                }
-                    .into_any()
-            }
-        }}
+                </div>
+            })
+        } else {
+            EitherOf3::C(view! {
+                <MainApp
+                    apps=apps
+                    settings=settings
+                    locale=locale
+                    locations=locations.read_only()
+                    reload_apps=reload_apps
+                    reload_locations=reload_locations
+                    error=error
+                />
+            })
+        }
     }
 }
 
 #[component]
 fn AppRow(
-    app: AppInfo,
-    selected_id: RwSignal<Option<Box<str>>>,
+    app: Arc<AppInfo>,
+    selected_id: RwSignal<Option<Arc<str>>>,
     locale: ReadSignal<Locale>,
 ) -> impl IntoView {
-    let id = app.id.clone();
-    let name = app.name.clone();
+    let id = Arc::clone(&app.id);
+    let name = Arc::clone(&app.name);
     let subtitle = app
         .comment
         .clone()
         .or_else(|| app.generic_name.clone())
-        .unwrap_or_else(|| app.id.clone());
+        .unwrap_or_else(|| Arc::clone(&app.id));
     let icon = app.icon.clone();
     let version = app.version.clone();
     let managed = app.managed;
-    let initials = format::initials(&name);
 
     view! {
-        <button class="app-row" on:click=move |_| selected_id.set(Some(id.clone()))>
+        <button class="app-row" on:click=move |_| selected_id.set(Some(Arc::clone(&id)))>
             <span class="app-icon">
                 {match icon {
-                    Some(source) => view! { <img src=source.to_string() alt="" /> }.into_any(),
-                    None => view! { <span class="icon-placeholder">{initials}</span> }.into_any(),
+                    Some(source) => Either::Left(view! { <img src=source alt="" /> }),
+                    None => {
+                        Either::Right(
+                            view! {
+                                <span class="icon-placeholder">{format::initials(&name)}</span>
+                            },
+                        )
+                    }
                 }}
             </span>
             <span class="app-text">
-                <span class="app-name">{name.to_string()}</span>
-                <span class="app-sub">{subtitle.to_string()}</span>
+                <span class="app-name">{name}</span>
+                <span class="app-sub">{subtitle}</span>
             </span>
             <span class="app-badges">
                 {managed
@@ -722,10 +774,7 @@ fn AppRow(
                             <span class="badge">{move || t(locale.get(), "details.managed")}</span>
                         }
                     })}
-                {version
-                    .map(|version| {
-                        view! { <span class="badge muted">{version.to_string()}</span> }
-                    })}
+                {version.map(|version| view! { <span class="badge muted">{version}</span> })}
             </span>
         </button>
     }
@@ -733,25 +782,25 @@ fn AppRow(
 
 #[component]
 fn DetailsPanel(
-    app: AppInfo,
+    app: Arc<AppInfo>,
     locale: ReadSignal<Locale>,
-    selected_id: RwSignal<Option<Box<str>>>,
-    busy_app: ReadSignal<Option<Box<str>>>,
-    setting_mime: ReadSignal<Option<(Box<str>, Box<str>)>>,
-    on_uninstall: Callback<Box<str>>,
-    on_rename_binary: Callback<Box<str>>,
-    on_set_default: Callback<(Box<str>, Box<str>)>,
-    edit_target: RwSignal<Option<AppInfo>>,
+    selected_id: RwSignal<Option<Arc<str>>>,
+    busy_app: ReadSignal<Option<Arc<str>>>,
+    setting_mime: ReadSignal<Option<(Arc<str>, Arc<str>)>>,
+    on_uninstall: Callback<Arc<str>>,
+    on_rename_binary: Callback<Arc<str>>,
+    on_set_default: Callback<(Arc<str>, Arc<str>)>,
+    edit_target: RwSignal<Option<Arc<AppInfo>>>,
 ) -> impl IntoView {
-    let app_for_edit = app.clone();
-    let id = app.id.clone();
-    let name = app.name.clone();
+    let app_for_edit = Arc::clone(&app);
+    let id = Arc::clone(&app.id);
+    let name = Arc::clone(&app.name);
     let comment = app.comment.clone();
     let icon = app.icon.clone();
     let source = app.source;
-    let version = app.version.clone().unwrap_or_else(|| "–".into());
-    let executable = app.executable.clone().unwrap_or_else(|| "–".into());
-    let desktop_file = app.desktop_file.clone().unwrap_or_else(|| "–".into());
+    let version = app.version.clone();
+    let executable = app.executable.clone();
+    let desktop_file = app.desktop_file.clone();
     let categories = {
         let source = if app.desktop_categories.is_empty() {
             &app.categories
@@ -764,8 +813,6 @@ fn DetailsPanel(
             .collect::<Vec<_>>()
             .join(", ")
     };
-    let mime_types = app.mime_types.clone();
-    let default_mime_types = app.default_mime_types.clone();
     let managed = app.managed;
     let mismatched_bin = managed
         .then(|| {
@@ -776,101 +823,118 @@ fn DetailsPanel(
                 .map(|bin_name| format!("{bin_name} → {id}"))
         })
         .flatten();
-    let busy_id = id.clone();
-    let is_busy = Memo::new(move |_| {
-        busy_app
-            .get()
-            .as_deref()
-            .is_some_and(|active| active == busy_id.as_ref())
-    });
-    let uninstall_id = id.clone();
-    let rename_bin_id = id.clone();
+    let busy_id = Arc::clone(&id);
+    let is_busy =
+        Memo::new(move |_| busy_app.with(|active| active.as_deref() == Some(busy_id.as_ref())));
+    let uninstall_id = Arc::clone(&id);
+    let rename_bin_id = Arc::clone(&id);
+
+    let mime_view = if app.mime_types.is_empty() {
+        Either::Left(view! { <p class="muted">{move || t(locale.get(), "details.noMime")}</p> })
+    } else {
+        Either::Right(
+            app.mime_types
+                .iter()
+                .map(|mime| {
+                    let is_default = app.default_mime_types.contains(mime.as_ref());
+                    let label = Arc::clone(mime);
+                    view! {
+                        <div class="mime-row">
+                            <span class="mono">{label}</span>
+                            {if is_default {
+                                Either::Left(
+                                    view! {
+                                        <span class="badge">
+                                            {move || t(locale.get(), "details.isDefault")}
+                                        </span>
+                                    },
+                                )
+                            } else {
+                                let handler_id = Arc::clone(&id);
+                                let handler_mime = Arc::clone(mime);
+                                let busy_id = Arc::clone(&id);
+                                let busy_mime = Arc::clone(mime);
+                                Either::Right(
+                                    view! {
+                                        <button
+                                            disabled=move || {
+                                                setting_mime
+                                                    .with(|active| {
+                                                        active
+                                                            .as_ref()
+                                                            .is_some_and(|(active_id, active_mime)| {
+                                                                active_id.as_ref() == busy_id.as_ref()
+                                                                    && active_mime.as_ref() == busy_mime.as_ref()
+                                                            })
+                                                    })
+                                            }
+                                            on:click=move |_| {
+                                                on_set_default
+                                                    .run((Arc::clone(&handler_id), Arc::clone(&handler_mime)));
+                                            }
+                                        >
+                                            {move || t(locale.get(), "details.setDefault")}
+                                        </button>
+                                    },
+                                )
+                            }}
+                        </div>
+                    }
+                })
+                .collect_view(),
+        )
+    };
 
     view! {
         <aside class="details">
             <header class="details-header">
                 <div class="details-title">
-                    {icon.map(|source| view! { <img src=source.to_string() alt="" /> })}
-                    <h2>{name.to_string()}</h2>
+                    {icon.map(|source| view! { <img src=source alt="" /> })} <h2>{name}</h2>
                 </div>
                 <button class="icon-button" on:click=move |_| selected_id.set(None)>
                     "×"
                 </button>
             </header>
 
-            {comment.map(|comment| view! { <p class="muted">{comment.to_string()}</p> })}
+            {comment.map(|comment| view! { <p class="muted">{comment}</p> })}
 
             <dl class="meta">
                 <dt>{move || t(locale.get(), "details.source")}</dt>
                 <dd>{move || t(locale.get(), source_key(source))}</dd>
                 <dt>{move || t(locale.get(), "details.version")}</dt>
-                <dd>{version.to_string()}</dd>
+                <dd>
+                    {match version {
+                        Some(v) => Either::Left(v),
+                        None => Either::Right("–"),
+                    }}
+                </dd>
                 <dt>{move || t(locale.get(), "details.executable")}</dt>
-                <dd class="mono">{executable.to_string()}</dd>
+                <dd class="mono">
+                    {match executable {
+                        Some(e) => Either::Left(e),
+                        None => Either::Right("–"),
+                    }}
+                </dd>
                 <dt>{move || t(locale.get(), "details.desktopFile")}</dt>
-                <dd class="mono">{desktop_file.to_string()}</dd>
+                <dd class="mono">
+                    {match desktop_file {
+                        Some(p) => Either::Left(p),
+                        None => Either::Right("–"),
+                    }}
+                </dd>
                 <dt>{move || t(locale.get(), "details.categories")}</dt>
                 <dd>{categories}</dd>
             </dl>
 
             <div class="mime-list">
                 <h3>{move || t(locale.get(), "details.mime")}</h3>
-                {if mime_types.is_empty() {
-                    view! { <p class="muted">{move || t(locale.get(), "details.noMime")}</p> }
-                        .into_any()
-                } else {
-                    mime_types
-                        .into_iter()
-                        .map(|mime| {
-                            let is_default = default_mime_types.contains(mime.as_ref());
-                            let handler_id = id.clone();
-                            let handler_mime = mime.clone();
-                            let busy_id = id.clone();
-                            let busy_mime = mime.clone();
-                            view! {
-                                <div class="mime-row">
-                                    <span class="mono">{mime.to_string()}</span>
-                                    {if is_default {
-                                        view! {
-                                            <span class="badge">
-                                                {move || t(locale.get(), "details.isDefault")}
-                                            </span>
-                                        }
-                                            .into_any()
-                                    } else {
-                                        view! {
-                                            <button
-                                                disabled=move || {
-                                                    setting_mime
-                                                        .get()
-                                                        .as_ref()
-                                                        .is_some_and(|(active_id, active_mime)| {
-                                                            active_id.as_ref() == busy_id.as_ref()
-                                                                && active_mime.as_ref() == busy_mime.as_ref()
-                                                        })
-                                                }
-                                                on:click=move |_| {
-                                                    on_set_default
-                                                        .run((handler_id.clone(), handler_mime.clone()));
-                                                }
-                                            >
-                                                {move || t(locale.get(), "details.setDefault")}
-                                            </button>
-                                        }
-                                            .into_any()
-                                    }}
-                                </div>
-                            }
-                        })
-                        .collect_view()
-                        .into_any()
-                }}
+                {mime_view}
             </div>
 
             <div class="details-actions">
                 <button
                     disabled=move || is_busy.get()
-                    on:click=move |_| edit_target.set(Some(app_for_edit.clone()))
+                    on:click=move |_| edit_target.set(Some(Arc::clone(&app_for_edit)))
                 >
                     {move || t(locale.get(), "details.edit")}
                 </button>
@@ -880,7 +944,7 @@ fn DetailsPanel(
                             <button
                                 title=arrow
                                 disabled=move || is_busy.get()
-                                on:click=move |_| on_rename_binary.run(rename_bin_id.clone())
+                                on:click=move |_| on_rename_binary.run(Arc::clone(&rename_bin_id))
                             >
                                 {move || t(locale.get(), "details.renameBinary")}
                             </button>
@@ -892,7 +956,7 @@ fn DetailsPanel(
                             <button
                                 class="danger"
                                 disabled=move || is_busy.get()
-                                on:click=move |_| on_uninstall.run(uninstall_id.clone())
+                                on:click=move |_| on_uninstall.run(Arc::clone(&uninstall_id))
                             >
                                 {move || t(locale.get(), "details.uninstall")}
                             </button>

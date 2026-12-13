@@ -1,6 +1,7 @@
 //! Tauri command surface exposed to the frontend.
 
 use std::path::PathBuf;
+use std::sync::Arc;
 
 use api_types::{
     AppInfo,
@@ -181,7 +182,7 @@ pub async fn pick_icon_file(app: AppHandle) -> Result<Option<PickedIcon>, Comman
 
 /// Well-known installation locations, for display in settings.
 #[tauri::command]
-pub fn get_locations() -> Vec<(Box<str>, Box<str>)> {
+pub fn get_locations() -> Vec<(Arc<str>, Arc<str>)> {
     apps::locations()
 }
 

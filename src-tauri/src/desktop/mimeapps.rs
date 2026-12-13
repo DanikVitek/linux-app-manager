@@ -16,6 +16,7 @@ use std::path::{
     Path,
     PathBuf,
 };
+use std::sync::Arc;
 
 use api_types::{
     IndexSet,
@@ -167,19 +168,17 @@ impl MimeAppsFile {
 
         let mut matching_indices: Vec<usize> = Vec::new();
         let mut first_section_idx: Option<usize> = None;
-        let mut current: Option<String> = None;
+        let mut in_target_section = false;
 
         for (idx, line) in self.lines.iter().enumerate() {
             match line {
                 Line::Section { name, .. } => {
-                    if name == section && first_section_idx.is_none() {
+                    in_target_section = name == section;
+                    if in_target_section && first_section_idx.is_none() {
                         first_section_idx = Some(idx);
                     }
-                    current = Some(name.clone());
                 }
-                Line::Entry { key, value, .. }
-                    if current.as_deref() == Some(section) && key == mime =>
-                {
+                Line::Entry { key, value, .. } if in_target_section && key == mime => {
                     matching_indices.push(idx);
                     for item in parse_semicolon_list(value) {
                         combined.insert(Box::from(item));
@@ -223,14 +222,12 @@ impl MimeAppsFile {
     fn remove_from_section(&mut self, section: &str, mime: &str, desktop_file: &str) {
         let mut remaining: IndexSet<Box<str>> = IndexSet::new();
         let mut matching_indices: Vec<usize> = Vec::new();
-        let mut current: Option<String> = None;
+        let mut in_target_section = false;
 
         for (idx, line) in self.lines.iter().enumerate() {
             match line {
-                Line::Section { name, .. } => current = Some(name.clone()),
-                Line::Entry { key, value, .. }
-                    if current.as_deref() == Some(section) && key == mime =>
-                {
+                Line::Section { name, .. } => in_target_section = name == section,
+                Line::Entry { key, value, .. } if in_target_section && key == mime => {
                     matching_indices.push(idx);
                     for item in parse_semicolon_list(value) {
                         if item != desktop_file {
@@ -336,13 +333,13 @@ impl MimeDefaults {
     pub fn default_mimes_for(
         &self,
         app_id: &str,
-        mime_types: &IndexSet<Box<str>>,
+        mime_types: &IndexSet<Arc<str>>,
         is_installed: impl Fn(&str) -> bool,
-    ) -> IndexSet<Box<str>> {
+    ) -> IndexSet<Arc<str>> {
         let mut defaults = IndexSet::new();
         for mime in mime_types {
             if self.default_for(mime, &is_installed).as_deref() == Some(app_id) {
-                defaults.insert(mime.clone());
+                defaults.insert(Arc::clone(mime));
             }
         }
         defaults

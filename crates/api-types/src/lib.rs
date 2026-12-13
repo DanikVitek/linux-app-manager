@@ -6,6 +6,10 @@
 //! Immutable strings are stored as `Box<str>` to avoid carrying around
 //! unused allocation capacity. Serialization is identical to `String`.
 
+use core::borrow::Borrow;
+use std::collections::BTreeSet;
+use std::sync::Arc;
+
 pub use indexmap::IndexSet;
 use serde::{
     Deserialize,
@@ -34,11 +38,11 @@ pub fn is_standard_category(category: &str) -> bool {
 
 /// Collect deduplicated standard main categories across `apps`, sorted alphabetically
 /// with `"Other"` always placed last when present.
-pub fn standard_categories(apps: &[AppInfo]) -> Vec<Box<str>> {
-    let mut found = std::collections::BTreeSet::<Box<str>>::new();
+pub fn standard_categories(apps: &[impl Borrow<AppInfo>]) -> Vec<Box<str>> {
+    let mut found = BTreeSet::<Box<str>>::new();
     let mut has_other = false;
     for app in apps {
-        for category in &app.categories {
+        for category in &app.borrow().categories {
             if category.as_ref() == "Other" {
                 has_other = true;
             } else {
@@ -46,7 +50,7 @@ pub fn standard_categories(apps: &[AppInfo]) -> Vec<Box<str>> {
             }
         }
     }
-    let mut out: Vec<Box<str>> = Vec::with_capacity(found.len() + usize::from(has_other));
+    let mut out = Vec::with_capacity(found.len() + usize::from(has_other));
     out.extend(found);
     if has_other {
         out.push(Box::from("Other"));
@@ -55,16 +59,16 @@ pub fn standard_categories(apps: &[AppInfo]) -> Vec<Box<str>> {
 }
 
 /// Collect sorted, deduplicated non-standard categories declared across `apps`.
-pub fn extra_categories(apps: &[AppInfo]) -> Vec<Box<str>> {
-    let mut found = std::collections::BTreeSet::<Box<str>>::new();
+pub fn extra_categories(apps: &[impl Borrow<AppInfo>]) -> BTreeSet<Box<str>> {
+    let mut found = BTreeSet::new();
     for app in apps {
-        for category in &app.desktop_categories {
+        for category in &app.borrow().desktop_categories {
             if !is_standard_category(category) {
                 found.insert(category.clone());
             }
         }
     }
-    found.into_iter().collect()
+    found
 }
 
 /// Maximum length of a sanitized desktop category identifier.
@@ -81,7 +85,7 @@ pub const MAX_MIME_TYPE_LEN: usize = 128;
 /// Requires a single `/`, lowercases ASCII, keeps alphanumeric characters plus
 /// `-`, `.`, `+`, and `_` inside each half, trims leading/trailing punctuation
 /// on each half, and enforces [`MAX_MIME_TYPE_LEN`]. Returns `None` if invalid.
-pub fn sanitize_mime_type(raw: &str) -> Option<Box<str>> {
+pub fn sanitize_mime_type(raw: &str) -> Option<Arc<str>> {
     let trimmed = raw.trim();
     let (raw_type, raw_sub) = trimmed.split_once('/')?;
     if raw_sub.contains('/') {
@@ -113,7 +117,7 @@ pub fn sanitize_mime_type(raw: &str) -> Option<Box<str>> {
     out.push_str(&major);
     out.push('/');
     out.push_str(&minor);
-    Some(out.into_boxed_str())
+    Some(Arc::from(out))
 }
 
 /// Sanitize a user-entered `.desktop` file stem (application id).
@@ -122,7 +126,7 @@ pub fn sanitize_mime_type(raw: &str) -> Option<Box<str>> {
 /// characters, `-`, `_`, and single `.`, maps whitespace runs to `-`, rejects
 /// path separators and `..` traversal, trims leading/trailing punctuation, and
 /// caps length. Returns `None` if nothing valid remains.
-pub fn sanitize_desktop_id(raw: &str) -> Option<Box<str>> {
+pub fn sanitize_desktop_id(raw: &str) -> Option<Arc<str>> {
     let mut trimmed = raw.trim();
     while trimmed.len() >= 8
         && trimmed.as_bytes()[trimmed.len() - 8..].eq_ignore_ascii_case(b".desktop")
@@ -182,7 +186,7 @@ pub fn sanitize_desktop_id(raw: &str) -> Option<Box<str>> {
         return None;
     }
 
-    Some(out.into_boxed_str())
+    Some(Arc::from(out))
 }
 
 /// Sanitize a user-entered desktop category identifier.
@@ -257,14 +261,14 @@ pub enum AppSource {
 #[serde(rename_all = "camelCase")]
 pub struct AppInfo {
     /// Stable identifier, also used as the desktop entry id.
-    pub id: Box<str>,
-    pub name: Box<str>,
-    pub generic_name: Option<Box<str>>,
-    pub comment: Option<Box<str>>,
-    /// Icon encoded as a `data:` URL, ready for an `` element.
-    pub icon: Option<Box<str>>,
+    pub id: Arc<str>,
+    pub name: Arc<str>,
+    pub generic_name: Option<Arc<str>>,
+    pub comment: Option<Arc<str>>,
+    /// Icon encoded as a `data:` URL, ready for an `<img>` element.
+    pub icon: Option<Arc<str>>,
     /// Raw `Icon=` value from the `.desktop` entry, if any.
-    pub icon_name: Option<Box<str>>,
+    pub icon_name: Option<Arc<str>>,
     /// Freedesktop main category ids, e.g. `Development`.
     #[serde(default)]
     pub categories: IndexSet<Box<str>>,
@@ -272,21 +276,21 @@ pub struct AppInfo {
     #[serde(default)]
     pub desktop_categories: IndexSet<Box<str>>,
     pub source: AppSource,
-    pub version: Option<Box<str>>,
-    pub executable: Option<Box<str>>,
+    pub version: Option<Arc<str>>,
+    pub executable: Option<Arc<str>>,
     /// MIME types and URI schemes handled by the application.
     #[serde(default)]
-    pub mime_types: IndexSet<Box<str>>,
+    pub mime_types: IndexSet<Arc<str>>,
     /// Subset of `mime_types` for which this application is the current default handler.
     #[serde(default)]
-    pub default_mime_types: IndexSet<Box<str>>,
+    pub default_mime_types: IndexSet<Arc<str>>,
     #[serde(default)]
     pub terminal: bool,
-    pub startup_wm_class: Option<Box<str>>,
-    pub desktop_file: Option<Box<str>>,
+    pub startup_wm_class: Option<Arc<str>>,
+    pub desktop_file: Option<Arc<str>>,
     /// Path to the managed binary symlink in `~/.local/bin`, if managed.
     #[serde(default)]
-    pub bin_link: Option<Box<str>>,
+    pub bin_link: Option<Arc<str>>,
     /// Whether this application was installed by the app manager.
     pub managed: bool,
     /// Whether this application's `.desktop` file can be renamed directly.
@@ -298,11 +302,11 @@ pub struct AppInfo {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SystemPackage {
-    pub name: Box<str>,
-    pub version: Option<Box<str>>,
-    pub summary: Option<Box<str>>,
+    pub name: Arc<str>,
+    pub version: Option<Arc<str>>,
+    pub summary: Option<Arc<str>>,
     /// Package manager name, e.g. `dnf`, `apt`, `pacman`, `flatpak`.
-    pub manager: Box<str>,
+    pub manager: Arc<str>,
     pub installed: bool,
 }
 
@@ -350,7 +354,7 @@ pub struct InstallOptions {
     pub categories: Option<IndexSet<Box<str>>>,
     /// Override the detected MIME types (`None` keeps detected).
     #[serde(default)]
-    pub mime_types: Option<IndexSet<Box<str>>>,
+    pub mime_types: Option<IndexSet<Arc<str>>>,
     /// Override whether the application runs in a terminal.
     pub terminal: Option<bool>,
     /// Override the detected startup WM class.
@@ -373,35 +377,35 @@ pub struct InstallRequest {
 #[serde(rename_all = "camelCase")]
 pub struct InstallPreview {
     /// Identifier that will be used for the installed application.
-    pub app_id: Box<str>,
+    pub app_id: Arc<str>,
     pub kind: BundleKind,
-    pub name: Box<str>,
-    pub version: Option<Box<str>>,
-    pub generic_name: Option<Box<str>>,
-    pub comment: Option<Box<str>>,
+    pub name: Arc<str>,
+    pub version: Option<Arc<str>>,
+    pub generic_name: Option<Arc<str>>,
+    pub comment: Option<Arc<str>>,
     /// Icon encoded as a `data:` URL.
-    pub icon: Option<Box<str>>,
+    pub icon: Option<Arc<str>>,
     #[serde(default)]
     pub categories: IndexSet<Box<str>>,
     #[serde(default)]
-    pub mime_types: IndexSet<Box<str>>,
+    pub mime_types: IndexSet<Arc<str>>,
     #[serde(default)]
     pub terminal: bool,
-    pub startup_wm_class: Option<Box<str>>,
+    pub startup_wm_class: Option<Arc<str>>,
     /// Executable that will be installed, relative to the bundle root.
-    pub executable: Option<Box<str>>,
+    pub executable: Option<Arc<str>>,
     /// Other executables the user may choose instead.
     #[serde(default)]
-    pub executable_candidates: Vec<Box<str>>,
-    pub desktop_file: Option<Box<str>>,
+    pub executable_candidates: Vec<Arc<str>>,
+    pub desktop_file: Option<Arc<str>>,
     /// Id of an installed application that looks like an update of this bundle.
-    pub suggested_update_target: Option<Box<str>>,
+    pub suggested_update_target: Option<Arc<str>>,
     /// Non-fatal problems detected while inspecting the bundle.
     #[serde(default)]
-    pub warnings: Vec<Box<str>>,
+    pub warnings: Vec<Arc<str>>,
     pub payload_size: u64,
     /// Lowercase hex SHA-256 of the source bundle.
-    pub source_sha256: Box<str>,
+    pub source_sha256: Arc<str>,
 }
 
 /// Result of choosing an icon file from disk.
@@ -410,7 +414,7 @@ pub struct InstallPreview {
 pub struct PickedIcon {
     pub path: Box<str>,
     /// Icon encoded as a `data:` URL for immediate preview.
-    pub preview: Option<Box<str>>,
+    pub preview: Option<Arc<str>>,
 }
 
 /// Request to update properties of an already installed application.
@@ -418,7 +422,7 @@ pub struct PickedIcon {
 #[serde(rename_all = "camelCase")]
 pub struct UpdateAppRequest {
     /// Current application id (desktop entry id).
-    pub id: Box<str>,
+    pub id: Arc<str>,
     /// New desktop entry id (filename stem without `.desktop`), if renaming.
     pub desktop_id: Option<Box<str>>,
     /// New application display name (`Name`).
@@ -438,7 +442,7 @@ pub struct UpdateAppRequest {
     pub categories: Option<IndexSet<Box<str>>>,
     /// Replacement MIME types (`None` keeps existing).
     #[serde(default)]
-    pub mime_types: Option<IndexSet<Box<str>>>,
+    pub mime_types: Option<IndexSet<Arc<str>>>,
     /// Override whether the application runs in a terminal.
     pub terminal: Option<bool>,
     /// New `StartupWMClass`; `Some("")` clears it.
@@ -484,9 +488,9 @@ pub struct SystemIntegrationStatus {
     /// `/usr/share/kio/servicemenus/` (or another system XDG data directory).
     pub kde_system_installed: bool,
     /// Path where the per-user KDE service menu file is (or would be) installed.
-    pub kde_user_path: Box<str>,
+    pub kde_user_path: Arc<str>,
     /// Resolved executable path used by the per-user service menu.
-    pub resolved_exec: Box<str>,
+    pub resolved_exec: Arc<str>,
 }
 
 /// Error returned across the IPC boundary.
@@ -633,20 +637,6 @@ mod tests {
                         prop_assert!(extras.contains(cat));
                     }
                 }
-            }
-        }
-
-        #[test]
-        fn extra_categories_is_strictly_sorted_and_unique(
-            app_cats in prop::collection::vec(
-                prop::collection::vec(arb_category(), 0..=6),
-                0..=8,
-            )
-        ) {
-            let apps = apps_with_desktop_categories(app_cats);
-            let extras = extra_categories(&apps);
-            for pair in extras.windows(2) {
-                prop_assert!(pair[0] < pair[1]);
             }
         }
 

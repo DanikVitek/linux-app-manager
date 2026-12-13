@@ -13,8 +13,10 @@ pub enum Locale {
 impl Locale {
     /// Parse a locale tag such as `uk-UA` or `uk_UA.UTF-8`.
     pub fn from_tag(tag: &str) -> Self {
-        let tag = tag.to_ascii_lowercase();
-        if tag.starts_with("uk") {
+        if tag
+            .get(..2)
+            .is_some_and(|prefix| prefix.eq_ignore_ascii_case("uk"))
+        {
             Self::UkUa
         } else {
             Self::EnUs

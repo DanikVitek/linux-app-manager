@@ -5,6 +5,7 @@ use std::path::{
     Path,
     PathBuf,
 };
+use std::sync::Arc;
 use std::{
     fs,
     io,
@@ -23,19 +24,19 @@ pub struct DesktopFile {
 pub struct DesktopEntry {
     pub path: PathBuf,
     /// Desktop file id: the relative path with `/` replaced by `-`.
-    pub id: Box<str>,
-    pub name: Box<str>,
-    pub generic_name: Option<Box<str>>,
-    pub comment: Option<Box<str>>,
-    pub icon: Option<Box<str>>,
-    pub exec: Option<Box<str>>,
+    pub id: Arc<str>,
+    pub name: Arc<str>,
+    pub generic_name: Option<Arc<str>>,
+    pub comment: Option<Arc<str>>,
+    pub icon: Option<Arc<str>>,
+    pub exec: Option<Arc<str>>,
     pub categories: IndexSet<Box<str>>,
-    pub mime_types: IndexSet<Box<str>>,
+    pub mime_types: IndexSet<Arc<str>>,
     pub terminal: bool,
-    pub startup_wm_class: Option<Box<str>>,
+    pub startup_wm_class: Option<Arc<str>>,
     pub no_display: bool,
     pub hidden: bool,
-    pub version: Option<Box<str>>,
+    pub version: Option<Arc<str>>,
     pub flatpak: bool,
 }
 
@@ -57,13 +58,12 @@ impl DesktopFile {
             let Some((key, value)) = line.split_once('=') else {
                 continue;
             };
-            let Some(group) = current.as_ref() else {
+            let Some(group) = current.as_deref() else {
                 continue;
             };
-            groups
-                .entry(group.clone())
-                .or_default()
-                .insert(key.trim().to_owned(), unescape(value.trim()));
+            if let Some(entries) = groups.get_mut(group) {
+                entries.insert(key.trim().to_owned(), unescape(value.trim()));
+            }
         }
         Self { groups }
     }
@@ -130,7 +130,7 @@ impl DesktopFile {
 
 impl DesktopEntry {
     /// Build an entry from a desktop file, resolving localized names.
-    pub fn from_file(path: &Path, id: Box<str>, locale: Option<&str>) -> crate::Result<Self> {
+    pub fn from_file(path: &Path, id: Arc<str>, locale: Option<&str>) -> crate::Result<Self> {
         let file = DesktopFile::from_path(path)?;
         let entry_type = file.get("Desktop Entry", "Type");
         if entry_type.is_some_and(|kind| kind != "Application") {
@@ -188,19 +188,21 @@ pub fn localized<'f>(
 /// Candidate locale spellings, most specific first.
 fn locale_candidates(locale: &str) -> Vec<Box<str>> {
     let without_encoding: &str = locale.split('.').next().unwrap_or(locale);
-    let normalized: Box<str> = without_encoding.replace('-', "_").into_boxed_str();
+    let normalized = without_encoding.replace('-', "_");
     let mut candidates: Vec<Box<str>> = Vec::with_capacity(3);
-    candidates.push(normalized.clone());
     let (base, modifier) = match normalized.split_once('@') {
         Some((base, modifier)) => (base, Some(modifier)),
-        None => (&*normalized, None),
+        None => (normalized.as_str(), None),
     };
     let language = base.split('_').next().unwrap_or(base);
-    if base != language {
-        candidates.push(language.into());
+    let lang = (base != language).then(|| Box::from(language));
+    let with_modifier = modifier.map(|m| format!("{language}@{m}").into_boxed_str());
+    candidates.push(normalized.into_boxed_str());
+    if let Some(lang) = lang {
+        candidates.push(lang);
     }
-    if let Some(modifier) = modifier {
-        candidates.push(format!("{language}@{modifier}").into());
+    if let Some(with_modifier) = with_modifier {
+        candidates.push(with_modifier);
     }
     candidates
 }
@@ -210,13 +212,16 @@ fn is_true(value: Option<&str>) -> bool {
 }
 
 /// Split a semicolon-separated desktop value into a deduplicated, insertion-ordered set.
-pub fn list_value(value: Option<&str>) -> IndexSet<Box<str>> {
+pub fn list_value<S>(value: Option<&str>) -> IndexSet<S>
+where
+    S: for<'a> From<&'a str> + Eq + core::hash::Hash,
+{
     let parts = value.unwrap_or_default();
-    let mut out: IndexSet<Box<str>> = IndexSet::new();
+    let mut out: IndexSet<S> = IndexSet::new();
     for part in parts.split(';') {
         let part = part.trim();
         if !part.is_empty() {
-            out.insert(part.into());
+            out.insert(S::from(part));
         }
     }
     out
@@ -316,7 +321,7 @@ pub fn exec_tokens(exec: &str) -> Vec<(core::ops::Range<usize>, String)> {
 }
 
 /// The program a desktop entry executes, skipping `env` assignments.
-pub fn exec_program(exec: &str) -> Option<Box<str>> {
+pub fn exec_program(exec: &str) -> Option<Arc<str>> {
     let tokens = exec_tokens(exec);
     let mut iter = tokens.iter().map(|(_, token)| token.as_str());
     let mut token = iter.next()?;

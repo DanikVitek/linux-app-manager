@@ -6,6 +6,8 @@ pub mod icons;
 pub mod integration;
 pub mod mimeapps;
 
+use std::sync::Arc;
+
 use hashbrown::HashSet;
 use walkdir::WalkDir;
 
@@ -16,7 +18,7 @@ use crate::paths;
 /// Entries from the user data directory take precedence over system ones
 /// with the same desktop file id.
 pub fn scan(locale: Option<&str>, show_hidden: bool) -> Vec<entry::DesktopEntry> {
-    let mut seen: HashSet<Box<str>> = HashSet::new();
+    let mut seen: HashSet<Arc<str>> = HashSet::new();
     let mut entries: Vec<entry::DesktopEntry> = Vec::new();
     for data_dir in paths::data_dirs() {
         let applications = data_dir.join("applications");
@@ -38,15 +40,15 @@ pub fn scan(locale: Option<&str>, show_hidden: bool) -> Vec<entry::DesktopEntry>
             let Ok(relative) = path.strip_prefix(&applications) else {
                 continue;
             };
-            let id: Box<str> = relative
+            let id: Arc<str> = relative
                 .with_extension("")
                 .to_string_lossy()
                 .replace(std::path::MAIN_SEPARATOR, "-")
                 .into();
-            if !seen.insert(id.clone()) {
+            if !seen.insert(Arc::clone(&id)) {
                 continue;
             }
-            match entry::DesktopEntry::from_file(path, id.clone(), locale) {
+            match entry::DesktopEntry::from_file(path, id, locale) {
                 Ok(desktop) => {
                     if show_hidden || (!desktop.no_display && !desktop.hidden) {
                         entries.push(desktop);

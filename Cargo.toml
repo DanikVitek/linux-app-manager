@@ -10,7 +10,9 @@ console_error_panic_hook = { workspace = true }
 indexmap = { workspace = true }
 js-sys = { workspace = true }
 leptos = { workspace = true, features = ["csr"] }
-serde = { workspace = true, features = ["derive"] }
+leptos-use-signal-debounce-throttle = { workspace = true }
+reactive_stores = { workspace = true }
+serde = { workspace = true, features = ["derive", "rc"] }
 serde-wasm-bindgen = { workspace = true }
 wasm-bindgen = { workspace = true }
 wasm-bindgen-futures = { workspace = true }
@@ -38,8 +40,10 @@ imagesize = "0.15.0"
 indexmap = "2.15.0"
 js-sys = "0.3.107"
 leptos = "0.8.23"
+leptos-use-signal-debounce-throttle = "0.20.0"
 parking_lot = "0.13.0"
 proptest = "1.12.0"
+reactive_stores = "0.4.4"
 reqwest = "0.13.5"
 serde = "1.0.230"
 serde-wasm-bindgen = "0.6.5"
@@ -74,6 +78,7 @@ suspicious = { level = "warn", priority = -1 }
 std_instead_of_core = "warn"
 alloc_instead_of_core = "warn"
 disallowed_types = "warn"
+clone_on_ref_ptr = "warn"
 
 # Native backend release profile (see https://tauri.app/concept/size/#cargo-configuration).
 [profile.release]

@@ -1,5 +1,7 @@
 //! Modal dialog for editing properties and renaming `.desktop` files of installed apps.
 
+use std::sync::Arc;
+
 use api_types::{
     AppInfo,
     IndexSet,
@@ -7,8 +9,10 @@ use api_types::{
     UpdateAppRequest,
     sanitize_desktop_id,
 };
+use leptos::either::Either;
 use leptos::prelude::*;
 use leptos::task::spawn_local;
+use reactive_stores::Store;
 
 use crate::components::category_picker::{
     CategoryTagPicker,
@@ -25,7 +29,7 @@ use crate::{
 };
 
 /// Editable properties of an already installed application.
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Default, Store)]
 struct EditForm {
     desktop_id: String,
     rename_binary: bool,
@@ -34,14 +38,25 @@ struct EditForm {
     generic_name: String,
     comment: String,
     icon_path: String,
-    icon_preview: Option<Box<str>>,
+    icon_preview: Option<Arc<str>>,
     icon_name: String,
+    categories: IndexSet<Box<str>>,
+    mime_types: IndexSet<Arc<str>>,
     terminal: bool,
     startup_wm_class: String,
 }
 
 impl EditForm {
     fn from_app(app: &AppInfo) -> Self {
+        let categories = if app.desktop_categories.is_empty() {
+            app.categories
+                .iter()
+                .filter(|cat| cat.as_ref() != "Other")
+                .cloned()
+                .collect()
+        } else {
+            app.desktop_categories.clone()
+        };
         Self {
             desktop_id: app.id.to_string(),
             rename_binary: false,
@@ -52,6 +67,8 @@ impl EditForm {
             icon_path: String::new(),
             icon_preview: None,
             icon_name: app.icon_name.as_deref().unwrap_or_default().to_owned(),
+            categories,
+            mime_types: app.mime_types.clone(),
             terminal: app.terminal,
             startup_wm_class: app
                 .startup_wm_class
@@ -61,12 +78,7 @@ impl EditForm {
         }
     }
 
-    fn into_request(
-        self,
-        original: &AppInfo,
-        categories: IndexSet<Box<str>>,
-        mime_types: IndexSet<Box<str>>,
-    ) -> UpdateAppRequest {
+    fn to_request(&self, original: &AppInfo) -> UpdateAppRequest {
         let desktop_id = if original.can_rename {
             let trimmed = self.desktop_id.trim();
             if trimmed == original.id.as_ref() {
@@ -103,7 +115,7 @@ impl EditForm {
         };
 
         UpdateAppRequest {
-            id: original.id.clone(),
+            id: Arc::clone(&original.id),
             desktop_id,
             name,
             version: diff_optional(&self.version, original.version.as_deref()),
@@ -111,8 +123,8 @@ impl EditForm {
             comment: diff_optional(&self.comment, original.comment.as_deref()),
             icon_path,
             icon_name,
-            categories: (categories != *original_cats).then_some(categories),
-            mime_types: (mime_types != original.mime_types).then_some(mime_types),
+            categories: (self.categories != *original_cats).then(|| self.categories.clone()),
+            mime_types: (self.mime_types != original.mime_types).then(|| self.mime_types.clone()),
             terminal: (self.terminal != original.terminal).then_some(self.terminal),
             startup_wm_class: diff_optional(
                 &self.startup_wm_class,
@@ -126,79 +138,66 @@ impl EditForm {
 /// Modal dialog for editing an installed application's desktop entry and metadata.
 #[component]
 pub fn EditAppDialog(
-    target: RwSignal<Option<AppInfo>>,
+    target: RwSignal<Option<Arc<AppInfo>>>,
     locale: ReadSignal<Locale>,
-    apps: RwSignal<Vec<AppInfo>>,
-    selected_id: RwSignal<Option<Box<str>>>,
+    apps: RwSignal<Vec<Arc<AppInfo>>>,
+    selected_id: RwSignal<Option<Arc<str>>>,
     reload_apps: Callback<()>,
 ) -> impl IntoView {
-    let form = RwSignal::new(EditForm::default());
-    let categories = RwSignal::new(IndexSet::<Box<str>>::new());
-    let mime_types = RwSignal::new(IndexSet::<Box<str>>::new());
+    let form = Store::new(EditForm::default());
     let cat_menu_open = RwSignal::new(false);
-    let (busy, set_busy) = signal(false);
-    let (local_error, set_local_error) = signal(Option::<String>::None);
+    let busy = RwSignal::new(false);
+    let local_error = RwSignal::new(Option::<String>::None);
 
     Effect::new(move |_| {
-        if let Some(app) = target.get() {
-            form.set(EditForm::from_app(&app));
-            let initial_cats = if app.desktop_categories.is_empty() {
-                app.categories
-                    .into_iter()
-                    .filter(|cat| cat.as_ref() != "Other")
-                    .collect()
-            } else {
-                app.desktop_categories
-            };
-            categories.set(initial_cats);
-            mime_types.set(app.mime_types);
-            cat_menu_open.set(false);
-            set_local_error.set(None);
-        }
+        target.with(|current| {
+            if let Some(app) = current.as_deref() {
+                form.set(EditForm::from_app(app));
+                cat_menu_open.set(false);
+                local_error.set(None);
+            }
+        });
     });
 
     let close = move || {
         cat_menu_open.set(false);
-        set_local_error.set(None);
+        local_error.set(None);
         target.set(None);
     };
 
     let known_categories = Memo::new(move |_| {
-        let extra = target
-            .get()
-            .map(|app| app.desktop_categories)
-            .unwrap_or_default();
-        collect_known_categories(&apps.get(), &extra)
+        target.with(|current| {
+            let extra = current.as_deref().map(|app| &app.desktop_categories);
+            apps.with(|apps| collect_known_categories(apps, extra))
+        })
     });
 
     let save = move |_| {
         let Some(original) = target.get_untracked() else {
             return;
         };
-        let current = form.get_untracked();
-        if current.name.trim().is_empty() {
-            set_local_error.set(Some(
-                t(locale.get_untracked(), "edit.nameRequired").to_owned(),
-            ));
-            return;
-        }
-        if original.can_rename && sanitize_desktop_id(&current.desktop_id).is_none() {
-            set_local_error.set(Some(
-                t(locale.get_untracked(), "edit.desktopIdInvalid").to_owned(),
-            ));
-            return;
-        }
-        let request = current.into_request(
-            &original,
-            categories.get_untracked(),
-            mime_types.get_untracked(),
-        );
-        let original_id = original.id.clone();
-        set_busy.set(true);
+        let validation = form.with_untracked(|current| {
+            if current.name.trim().is_empty() {
+                return Err("edit.nameRequired");
+            }
+            if original.can_rename && sanitize_desktop_id(&current.desktop_id).is_none() {
+                return Err("edit.desktopIdInvalid");
+            }
+            Ok(current.to_request(&original))
+        });
+        let request = match validation {
+            Ok(request) => request,
+            Err(key) => {
+                local_error.set(Some(t(locale.get_untracked(), key).to_owned()));
+                return;
+            }
+        };
+        let original_id = Arc::clone(&original.id);
+        busy.set(true);
         spawn_local(async move {
             match api::update_app(&request).await {
                 Ok(updated) => {
-                    let next_id = updated.id.clone();
+                    let next_id = Arc::clone(&updated.id);
                     apps.update(|list| {
                         if let Some(existing) = list.iter_mut().find(|a| a.id == original_id) {
                             *existing = updated;
@@ -211,9 +210,9 @@ pub fn EditAppDialog(
                     reload_apps.run(());
                     close();
                 }
-                Err(error) => set_local_error.set(Some(error)),
+                Err(error) => local_error.set(Some(error)),
             }
-            set_busy.set(false);
+            busy.set(false);
         });
     };
 
@@ -230,11 +229,11 @@ pub fn EditAppDialog(
                         .as_deref()
                         .and_then(|path| path.rsplit('/').next())
                         .filter(|name| !name.is_empty())
-                        .map(str::to_owned);
-                    let fallback_name = app.name.clone();
-                    let fallback_icon_name = app.name.clone();
-                    let original_id = app.id.to_string();
-                    let original_id_for_bin = original_id.clone();
+                        .map(Arc::<str>::from);
+                    let fallback_name = Arc::clone(&app.name);
+                    let fallback_icon_name = Arc::clone(&app.name);
+                    let original_id = Arc::clone(&app.id);
+                    let original_id_for_bin = Arc::clone(&app.id);
 
                     view! {
                         <div class="modal-backdrop" on:click=move |_| close()>
@@ -272,31 +271,29 @@ pub fn EditAppDialog(
                                             <span class="preview-icon-box">
                                                 {move || {
                                                     let icon = form
-                                                        .with(|f| f.icon_preview.clone())
+                                                        .icon_preview()
+                                                        .get()
                                                         .or_else(|| existing_icon.clone());
                                                     match icon {
                                                         Some(src) => {
-                                                            view! {
-                                                                <img class="preview-icon" src=src.to_string() alt="" />
-                                                            }
-                                                                .into_any()
+                                                            Either::Left(
+                                                                view! { <img class="preview-icon" src=src alt="" /> },
+                                                            )
                                                         }
                                                         None => {
-                                                            let effective = form
-                                                                .with(|f| {
-                                                                    let trimmed = f.name.trim();
+                                                            let initials = form
+                                                                .name()
+                                                                .with(|name| {
+                                                                    let trimmed = name.trim();
                                                                     if trimmed.is_empty() {
-                                                                        fallback_icon_name.to_string()
+                                                                        format::initials(&fallback_icon_name)
                                                                     } else {
-                                                                        trimmed.to_owned()
+                                                                        format::initials(trimmed)
                                                                     }
                                                                 });
-                                                            view! {
-                                                                <span class="icon-placeholder">
-                                                                    {format::initials(&effective)}
-                                                                </span>
-                                                            }
-                                                                .into_any()
+                                                            Either::Right(
+                                                                view! { <span class="icon-placeholder">{initials}</span> },
+                                                            )
                                                         }
                                                     }
                                                 }}
@@ -305,48 +302,52 @@ pub fn EditAppDialog(
                                                 <div class="preview-title-row">
                                                     <strong>
                                                         {move || {
-                                                            form.with(|f| {
-                                                                let trimmed = f.name.trim();
-                                                                if trimmed.is_empty() {
-                                                                    fallback_name.to_string()
-                                                                } else {
-                                                                    trimmed.to_owned()
-                                                                }
-                                                            })
+                                                            form.name()
+                                                                .with(|name| {
+                                                                    let trimmed = name.trim();
+                                                                    if trimmed.is_empty() {
+                                                                        Either::Left(Arc::clone(&fallback_name))
+                                                                    } else {
+                                                                        Either::Right(trimmed.to_owned())
+                                                                    }
+                                                                })
                                                         }}
                                                     </strong>
                                                     {move || {
-                                                        let version = form
-                                                            .with(|f| {
-                                                                let trimmed = f.version.trim();
+                                                        form.version()
+                                                            .with(|version| {
+                                                                let trimmed = version.trim();
                                                                 (!trimmed.is_empty()).then(|| trimmed.to_owned())
-                                                            });
-                                                        version
+                                                            })
                                                             .map(|v| {
                                                                 view! { <span class="badge muted">{v}</span> }
                                                             })
                                                     }}
                                                     <span class="badge muted mono">
                                                         {move || {
-                                                            let id = form
-                                                                .with(|f| {
-                                                                    sanitize_desktop_id(&f.desktop_id)
-                                                                        .map(|s| s.to_string())
-                                                                        .unwrap_or_else(|| { original_id.clone() })
-                                                                });
-                                                            format!("{id}.desktop")
+                                                            form.desktop_id()
+                                                                .with(|desktop_id| {
+                                                                    match sanitize_desktop_id(desktop_id) {
+                                                                        Some(id) => format!("{id}.desktop"),
+                                                                        None => format!("{original_id}.desktop"),
+                                                                    }
+                                                                })
                                                         }}
                                                     </span>
                                                 </div>
                                                 {move || {
                                                     let subtitle = form
-                                                        .with(|f| {
-                                                            let comment = f.comment.trim();
-                                                            if !comment.is_empty() {
-                                                                return Some(comment.to_owned());
-                                                            }
-                                                            let generic = f.generic_name.trim();
-                                                            (!generic.is_empty()).then(|| generic.to_owned())
+                                                        .comment()
+                                                        .with(|comment| {
+                                                            let trimmed = comment.trim();
+                                                            (!trimmed.is_empty()).then(|| trimmed.to_owned())
+                                                        })
+                                                        .or_else(|| {
+                                                            form.generic_name()
+                                                                .with(|generic| {
+                                                                    let trimmed = generic.trim();
+                                                                    (!trimmed.is_empty()).then(|| trimmed.to_owned())
+                                                                })
                                                         });
                                                     subtitle
                                                         .map(|text| {
@@ -361,9 +362,9 @@ pub fn EditAppDialog(
                                             <dd>
                                                 <input
                                                     type="text"
-                                                    prop:value=move || form.with(|f| f.name.clone())
+                                                    prop:value=move || form.name().get()
                                                     on:input=move |event| {
-                                                        form.update(|f| { f.name = event_target_value(&event) })
+                                                        form.name().set(event_target_value(&event));
                                                     }
                                                 />
                                             </dd>
@@ -376,12 +377,12 @@ pub fn EditAppDialog(
                                                         spellcheck="false"
                                                         maxlength=MAX_DESKTOP_ID_LEN
                                                         disabled=!can_rename
-                                                        prop:value=move || { form.with(|f| f.desktop_id.clone()) }
+                                                        prop:value=move || form.desktop_id().get()
                                                         on:input=move |event| {
                                                             let filtered = filter_desktop_id_typing(
                                                                 &event_target_value(&event),
                                                             );
-                                                            form.update(|f| f.desktop_id = filtered);
+                                                            form.desktop_id().set(filtered);
                                                         }
                                                     />
                                                     <span class="mono muted">".desktop"</span>
@@ -390,24 +391,24 @@ pub fn EditAppDialog(
                                                     .then(|| {
                                                         view! {
                                                             <p class="field-note muted">
-                                                                {move || { t(locale.get(), "edit.systemEntryNote") }}
+                                                                {move || t(locale.get(), "edit.systemEntryNote")}
                                                             </p>
                                                         }
                                                     })}
                                                 {managed
                                                     .then(|| {
                                                         let current_bin_name = current_bin_name.clone();
-                                                        let original_id_for_bin = original_id_for_bin.clone();
+                                                        let original_id_for_bin = Arc::clone(&original_id_for_bin);
                                                         move || {
                                                             let bin_name = current_bin_name.as_deref()?;
                                                             let target_id = form
-                                                                .with(|f| {
-                                                                    sanitize_desktop_id(&f.desktop_id)
-                                                                        .map(|s| s.to_string())
-                                                                        .unwrap_or_else(|| { original_id_for_bin.clone() })
+                                                                .desktop_id()
+                                                                .with(|desktop_id| {
+                                                                    sanitize_desktop_id(desktop_id)
+                                                                        .unwrap_or_else(|| Arc::clone(&original_id_for_bin))
                                                                 });
-                                                            let differs = bin_name != target_id;
-                                                            let checked = form.with(|f| f.rename_binary);
+                                                            let differs = bin_name != target_id.as_ref();
+                                                            let checked = form.rename_binary().get();
                                                             (differs || checked)
                                                                 .then(|| {
                                                                     let arrow = format!("({bin_name} → {target_id})");
@@ -415,11 +416,9 @@ pub fn EditAppDialog(
                                                                         <label class="field-check">
                                                                             <input
                                                                                 type="checkbox"
-                                                                                prop:checked=move || { form.with(|f| f.rename_binary) }
+                                                                                prop:checked=move || form.rename_binary().get()
                                                                                 on:change=move |event| {
-                                                                                    form.update(|f| {
-                                                                                        f.rename_binary = event_target_checked(&event)
-                                                                                    })
+                                                                                    form.rename_binary().set(event_target_checked(&event));
                                                                                 }
                                                                             />
                                                                             <span>
@@ -437,9 +436,9 @@ pub fn EditAppDialog(
                                             <dd>
                                                 <input
                                                     type="text"
-                                                    prop:value=move || { form.with(|f| f.version.clone()) }
+                                                    prop:value=move || form.version().get()
                                                     on:input=move |event| {
-                                                        form.update(|f| { f.version = event_target_value(&event) })
+                                                        form.version().set(event_target_value(&event));
                                                     }
                                                 />
                                             </dd>
@@ -451,11 +450,9 @@ pub fn EditAppDialog(
                                                     placeholder=move || {
                                                         t(locale.get(), "install.genericNamePlaceholder")
                                                     }
-                                                    prop:value=move || { form.with(|f| f.generic_name.clone()) }
+                                                    prop:value=move || form.generic_name().get()
                                                     on:input=move |event| {
-                                                        form.update(|f| {
-                                                            f.generic_name = event_target_value(&event)
-                                                        })
+                                                        form.generic_name().set(event_target_value(&event));
                                                     }
                                                 />
                                             </dd>
@@ -467,9 +464,9 @@ pub fn EditAppDialog(
                                                     placeholder=move || {
                                                         t(locale.get(), "install.commentPlaceholder")
                                                     }
-                                                    prop:value=move || { form.with(|f| f.comment.clone()) }
+                                                    prop:value=move || form.comment().get()
                                                     on:input=move |event| {
-                                                        form.update(|f| { f.comment = event_target_value(&event) })
+                                                        form.comment().set(event_target_value(&event));
                                                     }
                                                 />
                                             </dd>
@@ -482,14 +479,12 @@ pub fn EditAppDialog(
                                                         spawn_local(async move {
                                                             match api::pick_icon_file().await {
                                                                 Ok(Some(picked)) => {
-                                                                    form.update(|f| {
-                                                                        f.icon_path = picked.path.to_string();
-                                                                        f.icon_preview = picked.preview;
-                                                                    });
-                                                                    set_local_error.set(None);
+                                                                    form.icon_path().set(String::from(picked.path));
+                                                                    form.icon_preview().set(picked.preview);
+                                                                    local_error.set(None);
                                                                 }
                                                                 Ok(None) => {}
-                                                                Err(error) => set_local_error.set(Some(error)),
+                                                                Err(error) => local_error.set(Some(error)),
                                                             }
                                                         });
                                                     }
@@ -498,28 +493,28 @@ pub fn EditAppDialog(
                                                 </button>
                                                 <span class="path">
                                                     {move || {
-                                                        form.with(|f| {
-                                                            if f.icon_path.is_empty() {
-                                                                t(locale.get(), "install.noFile").to_owned()
-                                                            } else {
-                                                                f.icon_path.clone()
-                                                            }
-                                                        })
+                                                        form.icon_path()
+                                                            .with(|path| {
+                                                                if path.is_empty() {
+                                                                    Either::Left(t(locale.get(), "install.noFile"))
+                                                                } else {
+                                                                    Either::Right(path.clone())
+                                                                }
+                                                            })
                                                     }}
                                                 </span>
                                                 {move || {
-                                                    form.with(|f| !f.icon_path.is_empty())
+                                                    form.icon_path()
+                                                        .with(|path| !path.is_empty())
                                                         .then(|| {
                                                             view! {
                                                                 <button
                                                                     type="button"
                                                                     class="icon-button"
-                                                                    title=move || { t(locale.get(), "install.clearIcon") }
+                                                                    title=move || t(locale.get(), "install.clearIcon")
                                                                     on:click=move |_| {
-                                                                        form.update(|f| {
-                                                                            f.icon_path.clear();
-                                                                            f.icon_preview = None;
-                                                                        });
+                                                                        form.icon_path().update(String::clear);
+                                                                        form.icon_preview().set(None);
                                                                     }
                                                                 >
                                                                     "×"
@@ -537,11 +532,9 @@ pub fn EditAppDialog(
                                                     placeholder=move || {
                                                         t(locale.get(), "install.iconNamePlaceholder")
                                                     }
-                                                    prop:value=move || { form.with(|f| f.icon_name.clone()) }
+                                                    prop:value=move || form.icon_name().get()
                                                     on:input=move |event| {
-                                                        form.update(|f| {
-                                                            f.icon_name = event_target_value(&event)
-                                                        })
+                                                        form.icon_name().set(event_target_value(&event));
                                                     }
                                                 />
                                             </dd>
@@ -550,7 +543,7 @@ pub fn EditAppDialog(
                                             <dd>
                                                 <CategoryTagPicker
                                                     locale=locale
-                                                    categories=categories
+                                                    categories=form.categories()
                                                     menu_open=cat_menu_open
                                                     known_categories=known_categories
                                                 />
@@ -558,7 +551,10 @@ pub fn EditAppDialog(
 
                                             <dt>{move || t(locale.get(), "install.mimeTypes")}</dt>
                                             <dd>
-                                                <MimeTypeEditor locale=locale mime_types=mime_types />
+                                                <MimeTypeEditor
+                                                    locale=locale
+                                                    mime_types=form.mime_types()
+                                                />
                                             </dd>
 
                                             <dt>{move || t(locale.get(), "install.startupWmClass")}</dt>
@@ -569,13 +565,9 @@ pub fn EditAppDialog(
                                                     placeholder=move || {
                                                         t(locale.get(), "install.startupWmClassPlaceholder")
                                                     }
-                                                    prop:value=move || {
-                                                        form.with(|f| f.startup_wm_class.clone())
-                                                    }
+                                                    prop:value=move || form.startup_wm_class().get()
                                                     on:input=move |event| {
-                                                        form.update(|f| {
-                                                            f.startup_wm_class = event_target_value(&event)
-                                                        })
+                                                        form.startup_wm_class().set(event_target_value(&event));
                                                     }
                                                 />
                                             </dd>
@@ -584,11 +576,9 @@ pub fn EditAppDialog(
                                             <dd class="check">
                                                 <input
                                                     type="checkbox"
-                                                    prop:checked=move || form.with(|f| f.terminal)
+                                                    prop:checked=move || form.terminal().get()
                                                     on:change=move |event| {
-                                                        form.update(|f| {
-                                                            f.terminal = event_target_checked(&event)
-                                                        })
+                                                        form.terminal().set(event_target_checked(&event));
                                                     }
                                                 />
                                             </dd>

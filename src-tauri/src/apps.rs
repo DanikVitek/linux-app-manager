@@ -4,6 +4,7 @@ use std::path::{
     Path,
     PathBuf,
 };
+use std::sync::Arc;
 
 use api_types::{
     AppInfo,
@@ -68,13 +69,13 @@ pub fn list(app: &AppHandle) -> Result<Vec<AppInfo>, Error> {
         .collect();
 
     let entries = desktop::scan(locale.as_deref(), settings.show_hidden);
-    let installed_ids: HashSet<Box<str>> = entries
+    let installed_ids: HashSet<Arc<str>> = entries
         .iter()
-        .map(|entry| entry.id.clone())
-        .chain(manifests.iter().map(|manifest| manifest.id.clone()))
+        .map(|entry| Arc::clone(&entry.id))
+        .chain(manifests.iter().map(|manifest| Arc::clone(&manifest.id)))
         .collect();
     let mime_defaults = desktop::mimeapps::MimeDefaults::load();
-    let mut seen: HashSet<Box<str>> = HashSet::new();
+    let mut seen: HashSet<Arc<str>> = HashSet::new();
     let mut apps: Vec<AppInfo> = Vec::with_capacity(entries.len() + manifests.len());
 
     for entry in entries {
@@ -83,9 +84,9 @@ pub fn list(app: &AppHandle) -> Result<Vec<AppInfo>, Error> {
             .or_else(|| by_desktop.get(entry.path.as_path()))
             .copied();
         if let Some(m) = manifest {
-            seen.insert(m.id.clone());
+            seen.insert(Arc::clone(&m.id));
         }
-        seen.insert(entry.id.clone());
+        seen.insert(Arc::clone(&entry.id));
         let source = match manifest.map(|manifest| manifest.source) {
             Some(registry::ManifestSource::AppImage) => AppSource::ManagedAppImage,
             Some(registry::ManifestSource::Archive) => AppSource::ManagedArchive,
@@ -93,8 +94,8 @@ pub fn list(app: &AppHandle) -> Result<Vec<AppInfo>, Error> {
             None => AppSource::DesktopEntry,
         };
         let version = manifest
-            .and_then(|manifest| manifest.version.clone())
-            .or_else(|| entry.version.clone());
+            .and_then(|manifest| manifest.version.as_ref().map(Arc::clone))
+            .or(entry.version);
         let icon = entry
             .icon
             .as_deref()
@@ -136,27 +137,27 @@ pub fn list(app: &AppHandle) -> Result<Vec<AppInfo>, Error> {
         let icon = manifest
             .icon_files
             .first()
-            .and_then(|path| icons::data_url(path).map(|s| s.into()));
+            .and_then(|path| icons::data_url(path).map(Arc::from));
         let default_mime_types =
             mime_defaults.default_mimes_for(&manifest.id, &manifest.mime_types, |id| {
                 installed_ids.contains(id)
             });
         apps.push(AppInfo {
-            id: manifest.id.clone(),
-            name: manifest.name.clone(),
+            id: manifest.id,
+            name: manifest.name,
             generic_name: None,
             comment: None,
             icon,
-            icon_name: manifest.icon_name.clone(),
+            icon_name: manifest.icon_name,
             categories: IndexSet::new(),
             desktop_categories: IndexSet::new(),
             source: match manifest.source {
                 registry::ManifestSource::AppImage => AppSource::ManagedAppImage,
                 registry::ManifestSource::Archive => AppSource::ManagedArchive,
             },
-            version: manifest.version.clone(),
+            version: manifest.version,
             executable: Some(manifest.executable.display().to_string().into()),
-            mime_types: manifest.mime_types.clone(),
+            mime_types: manifest.mime_types,
             default_mime_types,
             terminal: false,
             startup_wm_class: None,
@@ -205,10 +206,10 @@ pub(crate) fn update_in_root(
         ));
     }
 
-    let target_id: Box<str> = match request.desktop_id.as_deref() {
+    let target_id: Arc<str> = match request.desktop_id.as_deref() {
         Some(raw) => sanitize_desktop_id(raw)
             .ok_or_else(|| Error::msg("desktop file name must not be empty"))?,
-        None => request.id.clone(),
+        None => Arc::clone(&request.id),
     };
     let renaming = target_id != request.id;
 
@@ -257,7 +258,7 @@ pub(crate) fn update_in_root(
         file.remove_localized("Desktop Entry", "Name");
         file.set("Desktop Entry", "Name", trimmed);
         if let Some(m) = manifest.as_mut() {
-            m.name = Box::from(trimmed);
+            m.name = Arc::from(trimmed);
         }
     }
 
@@ -277,7 +278,7 @@ pub(crate) fn update_in_root(
             };
             file.set("Desktop Entry", key, trimmed);
             if let Some(m) = manifest.as_mut() {
-                m.version = Some(Box::from(trimmed));
+                m.version = Some(Arc::from(trimmed));
             }
         }
     }
@@ -326,7 +327,7 @@ pub(crate) fn update_in_root(
     }
 
     if let Some(raw_mimes) = request.mime_types.as_ref() {
-        let mut clean_mimes: IndexSet<Box<str>> = IndexSet::with_capacity(raw_mimes.len());
+        let mut clean_mimes: IndexSet<Arc<str>> = IndexSet::with_capacity(raw_mimes.len());
         for raw in raw_mimes {
             if let Some(clean) = sanitize_mime_type(raw) {
                 clean_mimes.insert(clean);
@@ -337,7 +338,7 @@ pub(crate) fn update_in_root(
         } else {
             let joined = clean_mimes
                 .iter()
-                .map(Box::as_ref)
+                .map(Arc::as_ref)
                 .collect::<Vec<_>>()
                 .join(";");
             file.set("Desktop Entry", "MimeType", &format!("{joined};"));
@@ -388,7 +389,7 @@ pub(crate) fn update_in_root(
                     }
                 }
                 m.icon_files = new_icon_files;
-                m.icon_name = Some(icon_name);
+                m.icon_name = Some(Arc::from(icon_name));
             }
         } else {
             return Err(Error::msg("unsupported icon image file"));
@@ -404,7 +405,7 @@ pub(crate) fn update_in_root(
             file.set("Desktop Entry", "Icon", trimmed);
             invalidated_icons.push(trimmed.to_owned());
             if let Some(m) = manifest.as_mut() {
-                m.icon_name = Some(Box::from(trimmed));
+                m.icon_name = Some(Arc::from(trimmed));
             }
         }
     }
@@ -525,7 +526,7 @@ pub(crate) fn update_in_root(
 
                 std::fs::write(&target_desktop_path, file.render())?;
 
-                m.id = target_id.clone();
+                m.id = Arc::clone(&target_id);
                 m.payload_dir = final_payload_dir.clone();
                 m.executable = final_executable.clone();
                 m.bin_link = final_bin_link.clone();
@@ -679,13 +680,15 @@ fn find_desktop_file(id: &str, locale: Option<&str>) -> Option<PathBuf> {
         .map(|entry| entry.path)
 }
 
-fn cached_icon(state: &AppState, name: &str) -> Option<Box<str>> {
+fn cached_icon(state: &AppState, name: &str) -> Option<Arc<str>> {
     if let Some(cached) = state.cached_icon(name) {
         return cached;
     }
-    let data = icons::resolve_icon(name).and_then(|path| icons::data_url(&path));
-    state.cache_icon(name, data.as_deref());
-    data.map(|s| s.into())
+    let data = icons::resolve_icon(name)
+        .and_then(|path| icons::data_url(&path))
+        .map(Arc::<str>::from);
+    state.cache_icon(name, data.as_ref().map(Arc::clone));
+    data
 }
 
 /// Remove a managed application.
@@ -708,7 +711,7 @@ pub fn set_default_handler(id: &str, mime: &str) -> Result<(), Error> {
     desktop::mimeapps::set_default(id, mime)
 }
 
-fn default_mimes_for_single(app_id: &str, mime_types: &IndexSet<Box<str>>) -> IndexSet<Box<str>> {
+fn default_mimes_for_single(app_id: &str, mime_types: &IndexSet<Arc<str>>) -> IndexSet<Arc<str>> {
     if mime_types.is_empty() {
         return IndexSet::new();
     }
@@ -743,7 +746,7 @@ pub fn system_locale() -> Box<str> {
 }
 
 /// Paths used by the UI to explain where things are installed.
-pub fn locations() -> Vec<(Box<str>, Box<str>)> {
+pub fn locations() -> Vec<(Arc<str>, Arc<str>)> {
     vec![
         (
             "applications".into(),
@@ -824,7 +827,7 @@ mod tests {
                     },
                 )
                 .unwrap();
-                let old_id = installed.id.clone();
+                let old_id = Arc::clone(&installed.id);
                 assert_ne!(old_id.as_ref(), "godot");
 
                 let old_desktop = data.join("applications").join(format!("{old_id}.desktop"));
@@ -836,7 +839,7 @@ mod tests {
                     &install_root,
                     None,
                     UpdateAppRequest {
-                        id: old_id.clone(),
+                        id: Arc::clone(&old_id),
                         desktop_id: Some("godot.desktop".into()),
                         name: Some("Godot Engine".into()),
                         version: Some("4.4.1".into()),
@@ -846,7 +849,7 @@ mod tests {
                             Box::from("Development"),
                             Box::from("IDE"),
                         ])),
-                        mime_types: Some(IndexSet::from([Box::from(
+                        mime_types: Some(IndexSet::from([Arc::from(
                             "application/x-godot-project",
                         )])),
                         terminal: Some(false),
@@ -936,13 +939,13 @@ mod tests {
                     },
                 )
                 .unwrap();
-                let old_id = installed.id.clone();
+                let old_id = Arc::clone(&installed.id);
 
                 let (updated, _) = update_in_root(
                     &install_root,
                     None,
                     UpdateAppRequest {
-                        id: old_id.clone(),
+                        id: Arc::clone(&old_id),
                         desktop_id: Some("godot".into()),
                         name: Some("Godot".into()),
                         ..Default::default()
@@ -1023,13 +1026,13 @@ mod tests {
                     },
                 )
                 .unwrap();
-                let old_id = installed.id.clone();
+                let old_id = Arc::clone(&installed.id);
 
                 let (updated, _) = update_in_root(
                     &install_root,
                     None,
                     UpdateAppRequest {
-                        id: old_id.clone(),
+                        id: Arc::clone(&old_id),
                         desktop_id: Some("godot".into()),
                         name: Some("Godot".into()),
                         ..Default::default()
@@ -1187,13 +1190,13 @@ mod tests {
                     },
                 )
                 .unwrap();
-                let old_id = installed.id.clone();
+                let old_id = Arc::clone(&installed.id);
 
                 let (renamed, _) = update_in_root(
                     &install_root,
                     None,
                     UpdateAppRequest {
-                        id: old_id.clone(),
+                        id: Arc::clone(&old_id),
                         desktop_id: Some("godot".into()),
                         ..Default::default()
                     },
@@ -1284,13 +1287,13 @@ mod tests {
                     },
                 )
                 .unwrap();
-                let old_id = installed.id.clone();
+                let old_id = Arc::clone(&installed.id);
 
                 update_in_root(
                     &install_root,
                     None,
                     UpdateAppRequest {
-                        id: old_id.clone(),
+                        id: Arc::clone(&old_id),
                         desktop_id: Some("godot".into()),
                         ..Default::default()
                     },
@@ -1357,13 +1360,13 @@ mod tests {
                     },
                 )
                 .unwrap();
-                let old_id = installed.id.clone();
+                let old_id = Arc::clone(&installed.id);
 
                 update_in_root(
                     &install_root,
                     None,
                     UpdateAppRequest {
-                        id: old_id.clone(),
+                        id: Arc::clone(&old_id),
                         desktop_id: Some("godot".into()),
                         ..Default::default()
                     },
