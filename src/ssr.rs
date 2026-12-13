@@ -47,7 +47,11 @@ pub async fn render_app(state: Arc<AppState>, host: Arc<dyn HostActions>) -> Ren
     let lang = {
         let settings = state.settings();
         let system_locale = lam_backend::apps::system_locale();
-        let tag = settings.locale.as_deref().unwrap_or(&system_locale);
+        let tag = settings
+            .locale
+            .as_deref()
+            .filter(|tag| !tag.is_empty())
+            .unwrap_or(&system_locale);
         Locale::from_tag(tag).tag()
     };
 
@@ -166,7 +170,10 @@ pub async fn render_document(
 mod tests {
     use std::sync::Arc;
 
-    use api_types::PickedIcon;
+    use api_types::{
+        PickedIcon,
+        Settings,
+    };
     use lam_backend::{
         AppState,
         HostActions,
@@ -201,8 +208,10 @@ mod tests {
         }
     }
 
+    const INDEX_HTML: &str = include_str!("../index.html");
+
     const SAMPLE_SHELL: &str = r#"<!doctype html>
-<html lang="en">
+<html>
   <head>
     <meta charset="utf-8" />
     <title>Linux App Manager</title>
@@ -264,15 +273,44 @@ mod tests {
         );
     }
 
+    #[tokio::test]
+    async fn render_document_sets_ukrainian_lang_on_real_index_html() {
+        let settings = Settings {
+            locale: Some(Box::from("uk-UA")),
+            ..Default::default()
+        };
+        let state = Arc::new(AppState::from_settings(settings, None));
+        let host: Arc<dyn HostActions> = Arc::new(NoopHost);
+
+        let doc = render_document(INDEX_HTML, state, host).await;
+        assert!(doc.contains("<html lang=\"uk-UA\">"));
+        assert!(!doc.contains("<html>"));
+    }
+
+    #[tokio::test]
+    async fn render_document_sets_english_lang_on_real_index_html() {
+        let settings = Settings {
+            locale: Some(Box::from("en-US")),
+            ..Default::default()
+        };
+        let state = Arc::new(AppState::from_settings(settings, None));
+        let host: Arc<dyn HostActions> = Arc::new(NoopHost);
+
+        let doc = render_document(INDEX_HTML, state, host).await;
+        assert!(doc.contains("<html lang=\"en-US\">"));
+        assert!(!doc.contains("<html>"));
+    }
+
     #[test]
-    fn inject_into_shell_sets_html_lang_for_both_supported_locales() {
+    fn inject_into_shell_replaces_existing_html_lang_for_both_supported_locales() {
+        let with_existing = "<!doctype html><html lang=\"en\"><head></head><body></body></html>";
         for lang in ["en-US", "uk-UA"] {
             let rendered = RenderedApp {
                 lang,
                 body_html: "<main></main>".to_owned(),
                 hydration_script: String::new(),
             };
-            let html = inject_into_shell(SAMPLE_SHELL, &rendered);
+            let html = inject_into_shell(with_existing, &rendered);
             assert!(html.contains(&format!("<html lang=\"{lang}\">")));
             assert!(!html.contains("<html lang=\"en\">"));
         }
@@ -280,14 +318,14 @@ mod tests {
 
     #[test]
     fn inject_into_shell_adds_lang_when_html_tag_has_none() {
-        let bare_shell = "<!doctype html><html><head></head><body></body></html>";
         let rendered = RenderedApp {
             lang: "uk-UA",
             body_html: "<div></div>".to_owned(),
             hydration_script: String::new(),
         };
-        let html = inject_into_shell(bare_shell, &rendered);
+        let html = inject_into_shell(SAMPLE_SHELL, &rendered);
         assert!(html.contains("<html lang=\"uk-UA\">"));
+        assert!(!html.contains("<html>"));
     }
 
     proptest! {

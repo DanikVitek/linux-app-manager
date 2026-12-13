@@ -23,8 +23,13 @@ pub struct AppState {
 impl AppState {
     /// Load state from disk, recording an optional CLI install target.
     pub fn load(launch_install_target: Option<Box<str>>) -> Self {
+        Self::from_settings(settings::load(), launch_install_target)
+    }
+
+    /// Construct state from in-memory settings (without reading from disk).
+    pub fn from_settings(settings: Settings, launch_install_target: Option<Box<str>>) -> Self {
         Self {
-            settings: RwLock::new(settings::load()),
+            settings: RwLock::new(settings),
             icon_cache: Mutex::new(HashMap::new()),
             launch_install_target: Mutex::new(launch_install_target),
         }

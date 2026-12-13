@@ -656,6 +656,7 @@ pub fn App() -> impl IntoView {
                         .settings
                         .locale
                         .as_deref()
+                        .filter(|tag| !tag.is_empty())
                         .unwrap_or(&boot_data.system_locale);
                     Locale::from_tag(tag)
                 };
