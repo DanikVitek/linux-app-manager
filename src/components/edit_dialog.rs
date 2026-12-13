@@ -4,8 +4,10 @@ use std::sync::Arc;
 
 use api_types::{
     AppInfo,
+    Category,
     IndexSet,
     MAX_DESKTOP_ID_LEN,
+    StandardCategory,
     UpdateAppRequest,
     sanitize_desktop_id,
 };
@@ -40,7 +42,7 @@ struct EditForm {
     icon_path: String,
     icon_preview: Option<Arc<str>>,
     icon_name: String,
-    categories: IndexSet<Box<str>>,
+    categories: IndexSet<Category>,
     mime_types: IndexSet<Arc<str>>,
     terminal: bool,
     startup_wm_class: String,
@@ -51,8 +53,9 @@ impl EditForm {
         let categories = if app.desktop_categories.is_empty() {
             app.categories
                 .iter()
-                .filter(|cat| cat.as_ref() != "Other")
-                .cloned()
+                .copied()
+                .filter(|&cat| cat != StandardCategory::Other)
+                .map(Category::Standard)
                 .collect()
         } else {
             app.desktop_categories.clone()
@@ -95,10 +98,15 @@ impl EditForm {
             (trimmed != original.name.as_ref()).then(|| Box::from(trimmed))
         };
 
-        let original_cats = if original.desktop_categories.is_empty() {
-            &original.categories
+        let categories_changed = if original.desktop_categories.is_empty() {
+            self.categories.len() != original.categories.len()
+                || !self
+                    .categories
+                    .iter()
+                    .zip(original.categories.iter())
+                    .all(|(&a, &b)| a == Category::Standard(b))
         } else {
-            &original.desktop_categories
+            self.categories != original.desktop_categories
         };
 
         let icon_path = {
@@ -123,7 +131,7 @@ impl EditForm {
             comment: diff_optional(&self.comment, original.comment.as_deref()),
             icon_path,
             icon_name,
-            categories: (self.categories != *original_cats).then(|| self.categories.clone()),
+            categories: categories_changed.then(|| self.categories.clone()),
             mime_types: (self.mime_types != original.mime_types).then(|| self.mime_types.clone()),
             terminal: (self.terminal != original.terminal).then_some(self.terminal),
             startup_wm_class: diff_optional(

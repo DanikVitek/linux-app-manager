@@ -15,6 +15,7 @@ use api_types::{
     AppInfo,
     AppSource,
     BundleKind,
+    Category,
     IndexSet,
     InstallOptions,
     InstallPreview,
@@ -53,7 +54,7 @@ struct Analysis {
     generic_name: Option<Arc<str>>,
     comment: Option<Arc<str>>,
     version: Option<Arc<str>>,
-    categories: IndexSet<Box<str>>,
+    categories: IndexSet<Category>,
     mime_types: IndexSet<Arc<str>>,
     terminal: bool,
     startup_wm_class: Option<Arc<str>>,
@@ -203,12 +204,12 @@ pub fn install(
         let comment = options.comment.map(Arc::from).or(analysis.comment);
         let categories = match options.categories {
             Some(custom) => {
-                let mut sanitized: IndexSet<Box<str>> = IndexSet::with_capacity(custom.len());
-                for raw in &custom {
-                    if let Some(clean) = api_types::sanitize_category(raw)
+                let mut sanitized: IndexSet<Category> = IndexSet::with_capacity(custom.len());
+                for raw in custom {
+                    if let Some(clean) = api_types::sanitize_category(raw.as_str())
                         && !sanitized
                             .iter()
-                            .any(|existing| existing.eq_ignore_ascii_case(&clean))
+                            .any(|existing| existing.as_str().eq_ignore_ascii_case(clean.as_str()))
                     {
                         sanitized.insert(clean);
                     }
@@ -948,7 +949,7 @@ struct DesktopSpec<'a> {
     bin_link: &'a Path,
     icon_name: Option<&'a str>,
     terminal: bool,
-    categories: &'a IndexSet<Box<str>>,
+    categories: &'a IndexSet<Category>,
     mime_types: &'a IndexSet<Arc<str>>,
     startup_wm_class: Option<&'a str>,
     desktop: Option<&'a DesktopFile>,
@@ -1019,7 +1020,7 @@ fn write_desktop(spec: &DesktopSpec<'_>) -> Result<PathBuf, Error> {
                 "{};",
                 spec.categories
                     .iter()
-                    .map(|s| s.as_ref())
+                    .map(|cat| cat.as_str())
                     .collect::<Vec<_>>()
                     .join(";")
             ),
@@ -1387,7 +1388,7 @@ mod tests {
                     generic_name: Some("Code Editor".into()),
                     comment: Some("Custom comment".into()),
                     icon_name: Some("utilities-terminal".into()),
-                    categories: Some(IndexSet::from([Box::from("Game")])),
+                    categories: Some(IndexSet::from([Category::from_raw("Game")])),
                     mime_types: Some(IndexSet::from([Arc::from("x-scheme-handler/custom")])),
                     terminal: Some(true),
                     ..Default::default()
@@ -1477,7 +1478,7 @@ mod tests {
                 assert_eq!(preview.startup_wm_class.as_deref(), Some("acme-editor"));
                 assert_eq!(
                     preview.categories,
-                    IndexSet::from([Box::from("Development"), Box::from("IDE")])
+                    IndexSet::from([Category::from_raw("Development"), Category::from_raw("IDE")])
                 );
             },
         );
@@ -1522,8 +1523,11 @@ mod tests {
 
         fn category_strategy() -> impl Strategy<Value = String> {
             prop_oneof![
-                (0..api_types::STANDARD_CATEGORIES.len())
-                    .prop_map(|i| api_types::STANDARD_CATEGORIES[i].to_owned()),
+                (0..api_types::StandardCategory::REGISTERED.len()).prop_map(|i| {
+                    api_types::StandardCategory::REGISTERED[i]
+                        .as_str()
+                        .to_owned()
+                }),
                 "[A-Za-z][A-Za-z0-9_-]{1,12}",
             ]
         }
@@ -1624,8 +1628,8 @@ mod tests {
                     analysis.startup_wm_class.as_deref(),
                     startup_wm_class.as_deref()
                 );
-                let expected_cats: IndexSet<Box<str>> =
-                    categories.iter().map(|s| Box::from(s.as_str())).collect();
+                let expected_cats: IndexSet<Category> =
+                    categories.iter().map(|s| Category::from_raw(s)).collect();
                 prop_assert_eq!(analysis.categories, expected_cats);
             }
 

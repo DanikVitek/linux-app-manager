@@ -11,7 +11,9 @@ use std::sync::Arc;
 use api_types::{
     AppInfo,
     AppSource,
+    Category,
     Settings,
+    StandardCategory,
     UpdateAppRequest,
     extra_categories,
     standard_categories,
@@ -31,6 +33,7 @@ use crate::components::settings_panel::SettingsPanel;
 use crate::components::system_packages::SystemPackages;
 use crate::i18n::{
     Locale,
+    standard_category_label,
     t,
 };
 use crate::{
@@ -53,12 +56,6 @@ enum ActiveView {
     List,
     System,
     Settings,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-enum CategoryFilter {
-    Standard(Box<str>),
-    Extra(Box<str>),
 }
 
 /// Lightweight fingerprint of the fields rendered by [`AppRow`] so `<For>` re-renders
@@ -88,7 +85,7 @@ fn MainApp(
     let debounced_query: Signal<String> = signal_debounced(query, SEARCH_DEBOUNCE_MS);
     let section = RwSignal::new(Section::Installed);
     let selected_id = RwSignal::new(Option::<Arc<str>>::None);
-    let category_filter = RwSignal::new(Option::<CategoryFilter>::None);
+    let category_filter = RwSignal::new(Option::<Category>::None);
     let extra_categories_open = RwSignal::new(false);
     let extra_category_query = RwSignal::new(String::new());
     let debounced_extra_query: Signal<String> =
@@ -200,56 +197,54 @@ fn MainApp(
     let filtered = Memo::new(move |_| {
         let query = debounced_query.with(|q| q.to_lowercase());
         let managed_only = section.get() == Section::Managed;
-        category_filter.with(|category| {
-            apps.with(|apps| {
-                apps.iter()
-                    .filter(|app| {
-                        let matches_category = match category {
-                            None => true,
-                            Some(CategoryFilter::Standard(wanted)) => {
-                                app.categories.contains(wanted.as_ref())
-                            }
-                            Some(CategoryFilter::Extra(wanted)) => {
-                                app.desktop_categories.contains(wanted.as_ref())
-                            }
-                        };
-                        (!managed_only || app.managed)
-                            && matches_category
-                            && (query.is_empty()
-                                || app.name.to_lowercase().contains(&query)
-                                || app.id.to_lowercase().contains(&query)
-                                || app
-                                    .comment
-                                    .as_deref()
-                                    .is_some_and(|comment| comment.to_lowercase().contains(&query))
-                                || app
-                                    .generic_name
-                                    .as_deref()
-                                    .is_some_and(|name| name.to_lowercase().contains(&query)))
-                    })
-                    .map(Arc::clone)
-                    .collect::<Vec<_>>()
-            })
+        let category = category_filter.get();
+        apps.with(|apps| {
+            apps.iter()
+                .filter(|app| {
+                    let matches_category = match category {
+                        None => true,
+                        Some(Category::Standard(wanted)) => app.categories.contains(&wanted),
+                        Some(extra @ Category::Extra(_)) => app.desktop_categories.contains(&extra),
+                    };
+                    (!managed_only || app.managed)
+                        && matches_category
+                        && (query.is_empty()
+                            || app.name.to_lowercase().contains(&query)
+                            || app.id.to_lowercase().contains(&query)
+                            || app
+                                .comment
+                                .as_deref()
+                                .is_some_and(|comment| comment.to_lowercase().contains(&query))
+                            || app
+                                .generic_name
+                                .as_deref()
+                                .is_some_and(|name| name.to_lowercase().contains(&query)))
+                })
+                .map(Arc::clone)
+                .collect::<Vec<_>>()
         })
     });
 
     let grouped = Memo::new(move |_| {
-        let mut groups: BTreeMap<Box<str>, Vec<Arc<AppInfo>>> = BTreeMap::new();
+        let mut groups: BTreeMap<Option<StandardCategory>, Vec<Arc<AppInfo>>> = BTreeMap::new();
         if settings.with(|s| s.group_by_category) {
             filtered.with(|filtered| {
                 for app in filtered {
-                    let category = app.categories.first().map(Box::as_ref).unwrap_or("Other");
-                    if let Some(bucket) = groups.get_mut(category) {
-                        bucket.push(Arc::clone(app));
-                    } else {
-                        groups.insert(Box::from(category), vec![Arc::clone(app)]);
-                    }
+                    let category = app
+                        .categories
+                        .first()
+                        .copied()
+                        .unwrap_or(StandardCategory::Other);
+                    groups
+                        .entry(Some(category))
+                        .or_default()
+                        .push(Arc::clone(app));
                 }
             });
         } else {
             let items = filtered.get();
             if !items.is_empty() {
-                groups.insert(Box::from(""), items);
+                groups.insert(None, items);
             }
         }
         groups
@@ -266,8 +261,8 @@ fn MainApp(
         } else {
             extra_category_options.with(|all| {
                 all.iter()
-                    .filter(|cat| cat.to_lowercase().contains(&filter))
-                    .cloned()
+                    .copied()
+                    .filter(|cat| cat.as_str().to_lowercase().contains(&filter))
                     .collect()
             })
         }
@@ -276,15 +271,15 @@ fn MainApp(
     Effect::new(move |_| {
         category_options.track();
         extra_category_options.track();
-        let should_clear = category_filter.with_untracked(|filter| match filter {
-            Some(CategoryFilter::Standard(current)) => {
-                category_options.with_untracked(|standard| !standard.contains(current))
+        let should_clear = match category_filter.get_untracked() {
+            Some(Category::Standard(current)) => {
+                category_options.with_untracked(|standard| !standard.contains(&current))
             }
-            Some(CategoryFilter::Extra(current)) => {
-                extra_category_options.with_untracked(|extras| !extras.contains(current))
+            Some(Category::Extra(current)) => {
+                extra_category_options.with_untracked(|extras| !extras.contains(&current))
             }
             None => false,
-        });
+        };
         if should_clear {
             category_filter.set(None);
         }
@@ -332,52 +327,33 @@ fn MainApp(
                     <Show when=show_list>
                         <button
                             class="chip"
-                            class:active=move || category_filter.with(Option::is_none)
+                            class:active=move || category_filter.get().is_none()
                             on:click=move |_| category_filter.set(None)
                         >
                             {move || t(locale.get(), "category.all")}
                         </button>
                         <For
                             each=move || category_options.get()
-                            key=|category| category.clone()
+                            key=|&category| category
                             let(category)
                         >
-                            {
-                                let for_active = category.clone();
-                                let for_click = category.clone();
-                                view! {
-                                    <button
-                                        class="chip"
-                                        class:active=move || {
-                                            category_filter
-                                                .with(|filter| {
-                                                    matches!(
-                                                        filter,
-                                                        Some(CategoryFilter::Standard(it))
-                                                        if *it == for_active
-                                                    )
-                                                })
-                                        }
-                                        on:click=move |_| {
-                                            category_filter
-                                                .set(Some(CategoryFilter::Standard(for_click.clone())));
-                                        }
-                                    >
-                                        {move || {
-                                            t(locale.get(), &format!("category.{category}"))
-                                        }}
-                                    </button>
+                            <button
+                                class="chip"
+                                class:active=move || {
+                                    category_filter.get() == Some(Category::Standard(category))
                                 }
-                            }
+                                on:click=move |_| {
+                                    category_filter.set(Some(Category::Standard(category)));
+                                }
+                            >
+                                {move || standard_category_label(locale.get(), category)}
+                            </button>
                         </For>
                         <Show when=move || extra_category_options.with(|it| !it.is_empty())>
                             <button
                                 class="chip chip-toggle"
                                 class:active=move || {
-                                    category_filter
-                                        .with(|filter| {
-                                            matches!(filter, Some(CategoryFilter::Extra(_)))
-                                        })
+                                    matches!(category_filter.get(), Some(Category::Extra(_)))
                                 }
                                 aria-expanded=move || {
                                     if extra_categories_open.get() { "true" } else { "false" }
@@ -400,24 +376,20 @@ fn MainApp(
                             </button>
                             {move || {
                                 (!extra_categories_open.get())
-                                    .then(|| {
-                                        category_filter
-                                            .with(|filter| match filter {
-                                                Some(CategoryFilter::Extra(active)) => {
-                                                    let label = active.to_string();
-                                                    Some(
-                                                        view! {
-                                                            <button
-                                                                class="chip active"
-                                                                on:click=move |_| extra_categories_open.set(true)
-                                                            >
-                                                                {label}
-                                                            </button>
-                                                        },
-                                                    )
-                                                }
-                                                _ => None,
-                                            })
+                                    .then(|| match category_filter.get() {
+                                        Some(Category::Extra(active)) => {
+                                            Some(
+                                                view! {
+                                                    <button
+                                                        class="chip active"
+                                                        on:click=move |_| extra_categories_open.set(true)
+                                                    >
+                                                        {active.as_str()}
+                                                    </button>
+                                                },
+                                            )
+                                        }
+                                        _ => None,
                                     })
                                     .flatten()
                             }}
@@ -437,35 +409,20 @@ fn MainApp(
                                     <div class="extra-categories-list">
                                         <For
                                             each=move || filtered_extra_categories.get()
-                                            key=|category| category.clone()
+                                            key=|&category| category
                                             let(category)
                                         >
-                                            {
-                                                let for_active = category.clone();
-                                                let for_click = category.clone();
-                                                let label = String::from(category);
-                                                view! {
-                                                    <button
-                                                        class="chip"
-                                                        class:active=move || {
-                                                            category_filter
-                                                                .with(|it| {
-                                                                    matches!(
-                                                                        it,
-                                                                        Some(CategoryFilter::Extra(it))
-                                                                        if *it == for_active
-                                                                    )
-                                                                })
-                                                        }
-                                                        on:click=move |_| {
-                                                            category_filter
-                                                                .set(Some(CategoryFilter::Extra(for_click.clone())));
-                                                        }
-                                                    >
-                                                        {label}
-                                                    </button>
+                                            <button
+                                                class="chip"
+                                                class:active=move || {
+                                                    category_filter.get() == Some(Category::Extra(category))
                                                 }
-                                            }
+                                                on:click=move |_| {
+                                                    category_filter.set(Some(Category::Extra(category)));
+                                                }
+                                            >
+                                                {category.as_str()}
+                                            </button>
                                         </For>
                                     </div>
                                 </div>
@@ -528,46 +485,38 @@ fn MainApp(
                                 >
                                     <For
                                         each=move || {
-                                            grouped.with(|map| map.keys().cloned().collect::<Vec<_>>())
+                                            grouped.with(|map| map.keys().copied().collect::<Vec<_>>())
                                         }
-                                        key=|category| category.clone()
+                                        key=|&category| category
                                         let(category)
                                     >
-                                        {
-                                            let cat_for_items = category.clone();
-                                            let show_header = !category.is_empty();
-                                            view! {
-                                                <section class="app-group">
-                                                    {show_header
-                                                        .then(|| {
-                                                            view! {
-                                                                <h2 class="group-title">
-                                                                    {move || {
-                                                                        t(locale.get(), &format!("category.{category}"))
-                                                                    }}
-                                                                </h2>
-                                                            }
-                                                        })}
-                                                    <div class="app-list">
-                                                        <For
-                                                            each=move || {
-                                                                grouped.with(|map| {
-                                                                    map.get(&cat_for_items).cloned().unwrap_or_default()
-                                                                })
-                                                            }
-                                                            key=|app| (Arc::clone(&app.id), row_fingerprint(app))
-                                                            let(app)
-                                                        >
-                                                            <AppRow
-                                                                app=app
-                                                                selected_id=selected_id
-                                                                locale=locale.read_only()
-                                                            />
-                                                        </For>
-                                                    </div>
-                                                </section>
-                                            }
-                                        }
+                                        <section class="app-group">
+                                            {category
+                                                .map(|cat| {
+                                                    view! {
+                                                        <h2 class="group-title">
+                                                            {move || standard_category_label(locale.get(), cat)}
+                                                        </h2>
+                                                    }
+                                                })}
+                                            <div class="app-list">
+                                                <For
+                                                    each=move || {
+                                                        grouped.with(|map| {
+                                                            map.get(&category).cloned().unwrap_or_default()
+                                                        })
+                                                    }
+                                                    key=|app| (Arc::clone(&app.id), row_fingerprint(app))
+                                                    let(app)
+                                                >
+                                                    <AppRow
+                                                        app=app
+                                                        selected_id=selected_id
+                                                        locale=locale.read_only()
+                                                    />
+                                                </For>
+                                            </div>
+                                        </section>
                                     </For>
                                 </Show>
                             </div>
@@ -801,15 +750,16 @@ fn DetailsPanel(
     let version = app.version.clone();
     let executable = app.executable.clone();
     let desktop_file = app.desktop_file.clone();
-    let categories = {
-        let source = if app.desktop_categories.is_empty() {
-            &app.categories
-        } else {
-            &app.desktop_categories
-        };
-        source
+    let categories = if app.desktop_categories.is_empty() {
+        app.categories
             .iter()
-            .map(Box::as_ref)
+            .map(|cat| cat.as_str())
+            .collect::<Vec<_>>()
+            .join(", ")
+    } else {
+        app.desktop_categories
+            .iter()
+            .map(|cat| cat.as_str())
             .collect::<Vec<_>>()
             .join(", ")
     };

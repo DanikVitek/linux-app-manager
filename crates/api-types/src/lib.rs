@@ -7,64 +7,244 @@
 //! unused allocation capacity. Serialization is identical to `String`.
 
 use core::borrow::Borrow;
+use core::str::FromStr;
+use core::{
+    cmp,
+    fmt,
+};
 use std::collections::BTreeSet;
 use std::sync::Arc;
 
 pub use indexmap::IndexSet;
 use serde::{
     Deserialize,
+    Deserializer,
     Serialize,
+    Serializer,
+    de,
 };
+pub use ustr::Ustr;
 
-/// Freedesktop registered main application categories.
-pub const STANDARD_CATEGORIES: &[&str] = &[
-    "AudioVideo",
-    "Development",
-    "Education",
-    "Game",
-    "Graphics",
-    "Network",
-    "Office",
-    "Science",
-    "Settings",
-    "System",
-    "Utility",
-];
+/// Freedesktop registered main application categories plus the [`Self::Other`] fallback.
+///
+/// Variant order is alphabetical with [`Self::Other`] last so derived [`Ord`]
+/// naturally places `"Other"` at the end of sorted collections.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+pub enum StandardCategory {
+    AudioVideo,
+    Development,
+    Education,
+    Game,
+    Graphics,
+    Network,
+    Office,
+    Science,
+    Settings,
+    System,
+    Utility,
+    Other,
+}
 
-/// Whether `category` is one of the standard main categories (or the `"Other"` fallback).
-pub fn is_standard_category(category: &str) -> bool {
-    category == "Other" || STANDARD_CATEGORIES.contains(&category)
+impl StandardCategory {
+    /// Freedesktop registered main application categories (excluding [`Self::Other`]).
+    pub const REGISTERED: [Self; 11] = [
+        Self::AudioVideo,
+        Self::Development,
+        Self::Education,
+        Self::Game,
+        Self::Graphics,
+        Self::Network,
+        Self::Office,
+        Self::Science,
+        Self::Settings,
+        Self::System,
+        Self::Utility,
+    ];
+
+    /// Canonical Freedesktop identifier string.
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::AudioVideo => "AudioVideo",
+            Self::Development => "Development",
+            Self::Education => "Education",
+            Self::Game => "Game",
+            Self::Graphics => "Graphics",
+            Self::Network => "Network",
+            Self::Office => "Office",
+            Self::Science => "Science",
+            Self::Settings => "Settings",
+            Self::System => "System",
+            Self::Utility => "Utility",
+            Self::Other => "Other",
+        }
+    }
+
+    /// Exact match against a standard category identifier.
+    pub fn from_name(raw: &str) -> Option<Self> {
+        match raw {
+            "AudioVideo" => Some(Self::AudioVideo),
+            "Development" => Some(Self::Development),
+            "Education" => Some(Self::Education),
+            "Game" => Some(Self::Game),
+            "Graphics" => Some(Self::Graphics),
+            "Network" => Some(Self::Network),
+            "Office" => Some(Self::Office),
+            "Science" => Some(Self::Science),
+            "Settings" => Some(Self::Settings),
+            "System" => Some(Self::System),
+            "Utility" => Some(Self::Utility),
+            "Other" => Some(Self::Other),
+            _ => None,
+        }
+    }
+
+    /// Case-insensitive match against a standard category identifier (including [`Self::Other`]).
+    pub fn from_name_ignore_ascii_case(raw: &str) -> Option<Self> {
+        for cat in Self::REGISTERED {
+            if cat.as_str().eq_ignore_ascii_case(raw) {
+                return Some(cat);
+            }
+        }
+        Self::Other
+            .as_str()
+            .eq_ignore_ascii_case(raw)
+            .then_some(Self::Other)
+    }
+}
+
+impl AsRef<str> for StandardCategory {
+    fn as_ref(&self) -> &str {
+        self.as_str()
+    }
+}
+
+impl fmt::Display for StandardCategory {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
+impl FromStr for StandardCategory {
+    type Err = ();
+
+    fn from_str(s: &str) -> Result<Self, Self::Err> {
+        Self::from_name(s).ok_or(())
+    }
+}
+
+/// A Freedesktop `.desktop` category: either a registered [`StandardCategory`] or an
+/// interned non-standard/additional category identifier.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Category {
+    Standard(StandardCategory),
+    Extra(Ustr),
+}
+
+impl Category {
+    /// Construct a category from a raw `.desktop` identifier, mapping standard names
+    /// to [`Self::Standard`] and interning all others via [`Ustr`].
+    pub fn from_raw(raw: &str) -> Self {
+        match StandardCategory::from_name(raw) {
+            Some(standard) => Self::Standard(standard),
+            None => Self::Extra(Ustr::from(raw)),
+        }
+    }
+
+    /// Underlying `'static` category identifier string.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Standard(standard) => standard.as_str(),
+            Self::Extra(extra) => extra.as_str(),
+        }
+    }
+}
+
+impl From<StandardCategory> for Category {
+    fn from(standard: StandardCategory) -> Self {
+        Self::Standard(standard)
+    }
+}
+
+impl From<&str> for Category {
+    fn from(raw: &str) -> Self {
+        Self::from_raw(raw)
+    }
+}
+
+impl AsRef<str> for Category {
+    fn as_ref(&self) -> &str {
+        self.as_str()
+    }
+}
+
+impl fmt::Display for Category {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
+impl PartialOrd for Category {
+    fn partial_cmp(&self, other: &Self) -> Option<cmp::Ordering> {
+        Some(self.cmp(other))
+    }
+}
+
+impl Ord for Category {
+    fn cmp(&self, other: &Self) -> cmp::Ordering {
+        match (*self, *other) {
+            (Self::Standard(a), Self::Standard(b)) => a.cmp(&b),
+            (Self::Standard(_), Self::Extra(_)) => cmp::Ordering::Less,
+            (Self::Extra(_), Self::Standard(_)) => cmp::Ordering::Greater,
+            (Self::Extra(a), Self::Extra(b)) => a.cmp(&b),
+        }
+    }
+}
+
+impl Serialize for Category {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.serialize_str(self.as_str())
+    }
+}
+
+impl<'de> Deserialize<'de> for Category {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        struct CategoryVisitor;
+
+        impl de::Visitor<'_> for CategoryVisitor {
+            type Value = Category;
+
+            fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+                f.write_str("a desktop category string")
+            }
+
+            fn visit_str<E: de::Error>(self, value: &str) -> Result<Self::Value, E> {
+                Ok(Category::from_raw(value))
+            }
+        }
+
+        deserializer.deserialize_str(CategoryVisitor)
+    }
 }
 
 /// Collect deduplicated standard main categories across `apps`, sorted alphabetically
-/// with `"Other"` always placed last when present.
-pub fn standard_categories(apps: &[impl Borrow<AppInfo>]) -> Vec<Box<str>> {
-    let mut found = BTreeSet::<Box<str>>::new();
-    let mut has_other = false;
+/// with [`StandardCategory::Other`] always placed last when present.
+pub fn standard_categories(apps: &[impl Borrow<AppInfo>]) -> BTreeSet<StandardCategory> {
+    let mut found = BTreeSet::new();
     for app in apps {
-        for category in &app.borrow().categories {
-            if category.as_ref() == "Other" {
-                has_other = true;
-            } else {
-                found.insert(category.clone());
-            }
+        for &category in &app.borrow().categories {
+            found.insert(category);
         }
     }
-    let mut out = Vec::with_capacity(found.len() + usize::from(has_other));
-    out.extend(found);
-    if has_other {
-        out.push(Box::from("Other"));
-    }
-    out
+    found
 }
 
 /// Collect sorted, deduplicated non-standard categories declared across `apps`.
-pub fn extra_categories(apps: &[impl Borrow<AppInfo>]) -> BTreeSet<Box<str>> {
+pub fn extra_categories(apps: &[impl Borrow<AppInfo>]) -> BTreeSet<Ustr> {
     let mut found = BTreeSet::new();
     for app in apps {
-        for category in &app.borrow().desktop_categories {
-            if !is_standard_category(category) {
-                found.insert(category.clone());
+        for &category in &app.borrow().desktop_categories {
+            if let Category::Extra(extra) = category {
+                found.insert(extra);
             }
         }
     }
@@ -194,8 +374,8 @@ pub fn sanitize_desktop_id(raw: &str) -> Option<Arc<str>> {
 /// Keeps ASCII alphanumeric characters, `-`, and `_`; maps whitespace runs to
 /// `-`; strips desktop entry delimiters (`;`, `=`, brackets, control chars,
 /// non-ASCII); trims leading/trailing `-`/`_`; caps length; and canonicalizes
-/// case for [`STANDARD_CATEGORIES`]. Returns `None` if nothing valid remains.
-pub fn sanitize_category(raw: &str) -> Option<Box<str>> {
+/// case for [`StandardCategory`]. Returns `None` if nothing valid remains.
+pub fn sanitize_category(raw: &str) -> Option<Category> {
     let trimmed = raw.trim();
     if trimmed.is_empty() {
         return None;
@@ -231,13 +411,11 @@ pub fn sanitize_category(raw: &str) -> Option<Box<str>> {
         return None;
     }
 
-    for &standard in STANDARD_CATEGORIES {
-        if standard.eq_ignore_ascii_case(&out) {
-            return Some(Box::from(standard));
-        }
+    if let Some(standard) = StandardCategory::from_name_ignore_ascii_case(&out) {
+        return Some(Category::Standard(standard));
     }
 
-    Some(out.into_boxed_str())
+    Some(Category::Extra(Ustr::from(&out)))
 }
 
 /// Where an application entry came from.
@@ -271,10 +449,10 @@ pub struct AppInfo {
     pub icon_name: Option<Arc<str>>,
     /// Freedesktop main category ids, e.g. `Development`.
     #[serde(default)]
-    pub categories: IndexSet<Box<str>>,
+    pub categories: IndexSet<StandardCategory>,
     /// Raw desktop entry categories as declared in the `.desktop` file.
     #[serde(default)]
-    pub desktop_categories: IndexSet<Box<str>>,
+    pub desktop_categories: IndexSet<Category>,
     pub source: AppSource,
     pub version: Option<Arc<str>>,
     pub executable: Option<Arc<str>>,
@@ -351,7 +529,7 @@ pub struct InstallOptions {
     pub icon_path: Option<Box<str>>,
     /// Override the detected desktop categories (`None` keeps detected).
     #[serde(default)]
-    pub categories: Option<IndexSet<Box<str>>>,
+    pub categories: Option<IndexSet<Category>>,
     /// Override the detected MIME types (`None` keeps detected).
     #[serde(default)]
     pub mime_types: Option<IndexSet<Arc<str>>>,
@@ -386,7 +564,7 @@ pub struct InstallPreview {
     /// Icon encoded as a `data:` URL.
     pub icon: Option<Arc<str>>,
     #[serde(default)]
-    pub categories: IndexSet<Box<str>>,
+    pub categories: IndexSet<Category>,
     #[serde(default)]
     pub mime_types: IndexSet<Arc<str>>,
     #[serde(default)]
@@ -439,7 +617,7 @@ pub struct UpdateAppRequest {
     pub icon_name: Option<Box<str>>,
     /// Replacement desktop categories (`None` keeps existing).
     #[serde(default)]
-    pub categories: Option<IndexSet<Box<str>>>,
+    pub categories: Option<IndexSet<Category>>,
     /// Replacement MIME types (`None` keeps existing).
     #[serde(default)]
     pub mime_types: Option<IndexSet<Arc<str>>>,
@@ -511,36 +689,37 @@ mod tests {
         #[test]
         fn sanitize_category_valid_characters_and_bounds(raw in ".*") {
             if let Some(clean) = sanitize_category(&raw) {
-                prop_assert!(!clean.is_empty());
-                prop_assert!(clean.len() <= MAX_CATEGORY_LEN);
+                let s = clean.as_str();
+                prop_assert!(!s.is_empty());
+                prop_assert!(s.len() <= MAX_CATEGORY_LEN);
                 prop_assert!(
-                    clean
-                        .bytes()
+                    s.bytes()
                         .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
                 );
-                prop_assert!(!clean.starts_with(['-', '_']));
-                prop_assert!(!clean.ends_with(['-', '_']));
-                prop_assert!(!clean.contains("--"));
+                prop_assert!(!s.starts_with(['-', '_']));
+                prop_assert!(!s.ends_with(['-', '_']));
+                prop_assert!(!s.contains("--"));
             }
         }
 
         #[test]
         fn sanitize_category_is_idempotent(raw in ".*") {
             if let Some(clean) = sanitize_category(&raw) {
-                let twice = sanitize_category(&clean);
-                prop_assert_eq!(twice.as_deref(), Some(clean.as_ref()));
+                let twice = sanitize_category(clean.as_str());
+                prop_assert_eq!(twice, Some(clean));
             }
         }
 
         #[test]
         fn sanitize_category_canonicalizes_standard(
-            idx in 0..STANDARD_CATEGORIES.len(),
+            idx in 0..StandardCategory::REGISTERED.len(),
             flip_mask in any::<u32>(),
             prefix in "[ ;,=\\[\\]]{0,4}",
             suffix in "[ ;,=\\[\\]]{0,4}",
         ) {
-            let canonical = STANDARD_CATEGORIES[idx];
+            let canonical = StandardCategory::REGISTERED[idx];
             let mangled: String = canonical
+                .as_str()
                 .chars()
                 .enumerate()
                 .map(|(i, ch)| {
@@ -553,7 +732,7 @@ mod tests {
                 .collect();
             let input = format!("{prefix}{mangled}{suffix}");
             let result = sanitize_category(&input);
-            prop_assert_eq!(result.as_deref(), Some(canonical));
+            prop_assert_eq!(result, Some(Category::Standard(canonical)));
         }
 
         #[test]
@@ -618,7 +797,7 @@ mod tests {
         ) {
             let apps = apps_with_desktop_categories(app_cats);
             for cat in extra_categories(&apps) {
-                prop_assert!(!is_standard_category(&cat));
+                prop_assert!(StandardCategory::from_name(cat.as_str()).is_none());
             }
         }
 
@@ -632,9 +811,9 @@ mod tests {
             let apps = apps_with_desktop_categories(app_cats);
             let extras = extra_categories(&apps);
             for app in &apps {
-                for cat in &app.desktop_categories {
-                    if !is_standard_category(cat) {
-                        prop_assert!(extras.contains(cat));
+                for &cat in &app.desktop_categories {
+                    if let Category::Extra(extra) = cat {
+                        prop_assert!(extras.contains(&extra));
                     }
                 }
             }
@@ -648,8 +827,8 @@ mod tests {
             )
         ) {
             let apps = apps_with_main_categories(app_cats);
-            let stds = standard_categories(&apps);
-            if let Some(pos) = stds.iter().position(|cat| cat.as_ref() == "Other") {
+            let stds: Vec<StandardCategory> = standard_categories(&apps).into_iter().collect();
+            if let Some(pos) = stds.iter().position(|&cat| cat == StandardCategory::Other) {
                 prop_assert_eq!(pos, stds.len() - 1);
             }
         }
@@ -662,10 +841,10 @@ mod tests {
             )
         ) {
             let apps = apps_with_main_categories(app_cats);
-            let stds = standard_categories(&apps);
-            let non_other: Vec<&Box<str>> = stds
-                .iter()
-                .filter(|cat| cat.as_ref() != "Other")
+            let non_other: Vec<&str> = standard_categories(&apps)
+                .into_iter()
+                .filter(|&cat| cat != StandardCategory::Other)
+                .map(StandardCategory::as_str)
                 .collect();
             for pair in non_other.windows(2) {
                 prop_assert!(pair[0] < pair[1]);
@@ -687,16 +866,22 @@ mod tests {
                 }
             }
         }
+
+        #[test]
+        fn category_from_raw_roundtrips_as_str(raw in "[A-Za-z0-9_-]{1,24}") {
+            let cat = Category::from_raw(&raw);
+            prop_assert_eq!(cat.as_str(), raw.as_str());
+        }
     }
 
-    fn arb_standard_or_other() -> impl Strategy<Value = String> {
+    fn arb_standard_or_other() -> impl Strategy<Value = StandardCategory> {
         prop_oneof![
-            prop::sample::select(STANDARD_CATEGORIES).prop_map(str::to_owned),
-            Just("Other".to_owned()),
+            prop::sample::select(&StandardCategory::REGISTERED[..]),
+            Just(StandardCategory::Other),
         ]
     }
 
-    fn apps_with_main_categories(app_cats: Vec<Vec<String>>) -> Vec<AppInfo> {
+    fn apps_with_main_categories(app_cats: Vec<Vec<StandardCategory>>) -> Vec<AppInfo> {
         app_cats
             .into_iter()
             .enumerate()
@@ -707,7 +892,7 @@ mod tests {
                 comment: None,
                 icon: None,
                 icon_name: None,
-                categories: cats.into_iter().map(Box::from).collect(),
+                categories: cats.into_iter().collect(),
                 desktop_categories: IndexSet::new(),
                 source: AppSource::DesktopEntry,
                 version: None,
@@ -724,15 +909,15 @@ mod tests {
             .collect()
     }
 
-    fn arb_category() -> impl Strategy<Value = String> {
+    fn arb_category() -> impl Strategy<Value = Category> {
         prop_oneof![
-            prop::sample::select(STANDARD_CATEGORIES).prop_map(str::to_owned),
-            Just("Other".to_owned()),
-            "[A-Za-z0-9_-]{1,20}",
+            prop::sample::select(&StandardCategory::REGISTERED[..]).prop_map(Category::Standard),
+            Just(Category::Standard(StandardCategory::Other)),
+            "[A-Za-z0-9_-]{1,20}".prop_map(|raw| Category::from_raw(&raw)),
         ]
     }
 
-    fn apps_with_desktop_categories(app_cats: Vec<Vec<String>>) -> Vec<AppInfo> {
+    fn apps_with_desktop_categories(app_cats: Vec<Vec<Category>>) -> Vec<AppInfo> {
         app_cats
             .into_iter()
             .enumerate()
@@ -744,7 +929,7 @@ mod tests {
                 icon: None,
                 icon_name: None,
                 categories: IndexSet::new(),
-                desktop_categories: cats.into_iter().map(Box::from).collect(),
+                desktop_categories: cats.into_iter().collect(),
                 source: AppSource::DesktopEntry,
                 version: None,
                 executable: None,

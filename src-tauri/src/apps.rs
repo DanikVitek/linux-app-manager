@@ -9,6 +9,7 @@ use std::sync::Arc;
 use api_types::{
     AppInfo,
     AppSource,
+    Category,
     IndexSet,
     Settings,
     UpdateAppRequest,
@@ -304,12 +305,12 @@ pub(crate) fn update_in_root(
     }
 
     if let Some(raw_categories) = request.categories.as_ref() {
-        let mut clean_cats: IndexSet<Box<str>> = IndexSet::with_capacity(raw_categories.len());
-        for raw in raw_categories {
-            if let Some(clean) = sanitize_category(raw)
+        let mut clean_cats: IndexSet<Category> = IndexSet::with_capacity(raw_categories.len());
+        for &raw in raw_categories {
+            if let Some(clean) = sanitize_category(raw.as_str())
                 && !clean_cats
                     .iter()
-                    .any(|existing| existing.eq_ignore_ascii_case(&clean))
+                    .any(|existing| existing.as_str().eq_ignore_ascii_case(clean.as_str()))
             {
                 clean_cats.insert(clean);
             }
@@ -319,7 +320,7 @@ pub(crate) fn update_in_root(
         } else {
             let joined = clean_cats
                 .iter()
-                .map(Box::as_ref)
+                .map(|cat| cat.as_str())
                 .collect::<Vec<_>>()
                 .join(";");
             file.set("Desktop Entry", "Categories", &format!("{joined};"));
@@ -846,8 +847,8 @@ mod tests {
                         generic_name: Some("Game Engine".into()),
                         comment: Some("Cross-platform game engine".into()),
                         categories: Some(IndexSet::from([
-                            Box::from("Development"),
-                            Box::from("IDE"),
+                            Category::from_raw("Development"),
+                            Category::from_raw("IDE"),
                         ])),
                         mime_types: Some(IndexSet::from([Arc::from(
                             "application/x-godot-project",
@@ -1087,7 +1088,7 @@ mod tests {
                         id: "messy-name-123".into(),
                         desktop_id: Some("clean-app".into()),
                         name: Some("Clean App".into()),
-                        categories: Some(IndexSet::from([Box::from("Utility")])),
+                        categories: Some(IndexSet::from([Category::from_raw("Utility")])),
                         ..Default::default()
                     },
                 )

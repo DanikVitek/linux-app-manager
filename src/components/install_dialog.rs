@@ -5,6 +5,7 @@ use std::sync::Arc;
 use api_types::{
     AppInfo,
     BundleKind,
+    Category,
     IndexSet,
     InstallOptions,
     InstallPreview,
@@ -47,7 +48,7 @@ struct InstallForm {
     icon_path: String,
     icon_preview: Option<Arc<str>>,
     icon_name: String,
-    categories: IndexSet<Box<str>>,
+    categories: IndexSet<Category>,
     mime_types: IndexSet<Arc<str>>,
     terminal: bool,
     startup_wm_class: String,
@@ -568,7 +569,7 @@ fn PreviewForm(
     locale: ReadSignal<Locale>,
     form: Store<InstallForm>,
     cat_menu_open: RwSignal<bool>,
-    known_categories: Memo<IndexSet<Box<str>>>,
+    known_categories: Memo<IndexSet<Category>>,
     managed_apps: Memo<Vec<(Arc<str>, Arc<str>)>>,
     set_local_error: WriteSignal<Option<String>>,
 ) -> impl IntoView {

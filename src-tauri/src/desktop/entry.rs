@@ -11,7 +11,10 @@ use std::{
     io,
 };
 
-use api_types::IndexSet;
+use api_types::{
+    Category,
+    IndexSet,
+};
 
 /// A parsed desktop file: groups of key/value pairs.
 #[derive(Debug, Clone, Default)]
@@ -30,7 +33,7 @@ pub struct DesktopEntry {
     pub comment: Option<Arc<str>>,
     pub icon: Option<Arc<str>>,
     pub exec: Option<Arc<str>>,
-    pub categories: IndexSet<Box<str>>,
+    pub categories: IndexSet<Category>,
     pub mime_types: IndexSet<Arc<str>>,
     pub terminal: bool,
     pub startup_wm_class: Option<Arc<str>>,

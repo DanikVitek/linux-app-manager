@@ -4,9 +4,10 @@ use core::borrow::Borrow;
 
 use api_types::{
     AppInfo,
+    Category,
     IndexSet,
     MAX_CATEGORY_LEN,
-    STANDARD_CATEGORIES,
+    StandardCategory,
     sanitize_category,
 };
 use leptos::prelude::*;
@@ -22,60 +23,58 @@ use crate::i18n::{
 /// present on installed applications or supplied in `extra`.
 pub fn collect_known_categories(
     apps: &[impl Borrow<AppInfo>],
-    extra: Option<&IndexSet<Box<str>>>,
-) -> IndexSet<Box<str>> {
-    let mut standard: IndexSet<Box<str>> = STANDARD_CATEGORIES
-        .iter()
-        .map(|&cat| Box::from(cat))
+    extra: Option<&IndexSet<Category>>,
+) -> IndexSet<Category> {
+    let mut standard: IndexSet<Category> = StandardCategory::REGISTERED
+        .into_iter()
+        .map(Category::Standard)
         .collect();
-    let mut extras: Vec<Box<str>> = Vec::new();
+    let mut extras: Vec<Category> = Vec::new();
 
     for app in apps {
         let app = app.borrow();
-        let source_cats = if app.desktop_categories.is_empty() {
-            &app.categories
-        } else {
-            &app.desktop_categories
-        };
-        for cat in source_cats {
-            if cat.as_ref() == "Other" {
-                continue;
+        if app.desktop_categories.is_empty() {
+            for &cat in &app.categories {
+                if cat != StandardCategory::Other {
+                    standard.insert(Category::Standard(cat));
+                }
             }
-            if !contains_ignore_ascii_case(&standard, cat)
-                && !extras
-                    .iter()
-                    .any(|existing| existing.eq_ignore_ascii_case(cat))
-            {
-                extras.push(cat.clone());
+        } else {
+            for &cat in &app.desktop_categories {
+                push_if_extra(&standard, &mut extras, cat);
             }
         }
     }
 
     if let Some(extra) = extra {
-        for cat in extra {
-            if cat.as_ref() == "Other" {
-                continue;
-            }
-            if !contains_ignore_ascii_case(&standard, cat)
-                && !extras
-                    .iter()
-                    .any(|existing| existing.eq_ignore_ascii_case(cat))
-            {
-                extras.push(cat.clone());
-            }
+        for &cat in extra {
+            push_if_extra(&standard, &mut extras, cat);
         }
     }
 
-    extras.sort_by_key(|cat| cat.to_ascii_lowercase());
+    extras.sort_by_key(|cat| cat.as_str().to_ascii_lowercase());
     standard.extend(extras);
     standard
 }
 
-fn contains_ignore_ascii_case(set: &IndexSet<Box<str>>, needle: &str) -> bool {
-    set.contains(needle)
+fn push_if_extra(standard: &IndexSet<Category>, extras: &mut Vec<Category>, cat: Category) {
+    if matches!(cat, Category::Standard(_)) {
+        return;
+    }
+    if !contains_ignore_ascii_case(standard, cat)
+        && !extras
+            .iter()
+            .any(|existing| existing.as_str().eq_ignore_ascii_case(cat.as_str()))
+    {
+        extras.push(cat);
+    }
+}
+
+fn contains_ignore_ascii_case(set: &IndexSet<Category>, needle: Category) -> bool {
+    set.contains(&needle)
         || set
             .iter()
-            .any(|existing| existing.eq_ignore_ascii_case(needle))
+            .any(|existing| existing.as_str().eq_ignore_ascii_case(needle.as_str()))
 }
 
 /// Tag picker for desktop categories: assigned chips plus a dropdown of unassigned
@@ -83,28 +82,28 @@ fn contains_ignore_ascii_case(set: &IndexSet<Box<str>>, needle: &str) -> bool {
 #[component]
 pub fn CategoryTagPicker(
     locale: ReadSignal<Locale>,
-    #[prop(into)] categories: Field<IndexSet<Box<str>>>,
+    #[prop(into)] categories: Field<IndexSet<Category>>,
     menu_open: RwSignal<bool>,
-    known_categories: Memo<IndexSet<Box<str>>>,
+    known_categories: Memo<IndexSet<Category>>,
 ) -> impl IntoView {
     let custom_input = RwSignal::new(String::new());
 
-    let add_category = move |category: Box<str>| {
+    let add_category = move |category: Category| {
         categories.update(|set| {
-            if !contains_ignore_ascii_case(set, &category) {
+            if !contains_ignore_ascii_case(set, category) {
                 set.insert(category);
             }
         });
     };
 
-    let remove_category = move |target: &str| {
+    let remove_category = move |target: Category| {
         categories.update(|set| {
-            if set.shift_remove(target) {
+            if set.shift_remove(&target) {
                 return;
             }
             if let Some(index) = set
                 .iter()
-                .position(|existing| existing.eq_ignore_ascii_case(target))
+                .position(|existing| existing.as_str().eq_ignore_ascii_case(target.as_str()))
             {
                 set.shift_remove_index(index);
             }
@@ -124,8 +123,8 @@ pub fn CategoryTagPicker(
             known_categories.with(|known| {
                 known
                     .iter()
-                    .filter(|candidate| !contains_ignore_ascii_case(assigned, candidate))
-                    .cloned()
+                    .copied()
+                    .filter(|&candidate| !contains_ignore_ascii_case(assigned, candidate))
                     .collect::<Vec<_>>()
             })
         })
@@ -134,26 +133,18 @@ pub fn CategoryTagPicker(
     view! {
         <div class="tag-picker" on:click=|event| event.stop_propagation()>
             <div class="tag-list">
-                <For each=move || categories.get() key=|cat| cat.clone() let(cat)>
-                    {
-                        let title = cat.to_string();
-                        let label_cat = cat.clone();
-                        view! {
-                            <span class="tag" title=title>
-                                <span>
-                                    {move || category_label(locale.get(), &label_cat).to_owned()}
-                                </span>
-                                <button
-                                    type="button"
-                                    class="tag-remove"
-                                    title=move || t(locale.get(), "install.removeCategory")
-                                    on:click=move |_| remove_category(&cat)
-                                >
-                                    "×"
-                                </button>
-                            </span>
-                        }
-                    }
+                <For each=move || categories.get() key=|&cat| cat let(cat)>
+                    <span class="tag" title=cat.as_str()>
+                        <span>{move || category_label(locale.get(), cat)}</span>
+                        <button
+                            type="button"
+                            class="tag-remove"
+                            title=move || t(locale.get(), "install.removeCategory")
+                            on:click=move |_| remove_category(cat)
+                        >
+                            "×"
+                        </button>
+                    </span>
                 </For>
 
                 <div class="tag-dropdown">
@@ -169,36 +160,24 @@ pub fn CategoryTagPicker(
                     <Show when=move || menu_open.get()>
                         <div class="tag-menu" role="listbox">
                             <div class="tag-options">
-                                <For each=move || unassigned.get() key=|cat| cat.clone() let(cat)>
-                                    {
-                                        let id_str = cat.to_string();
-                                        let label_cat = cat.clone();
-                                        view! {
-                                            <button
-                                                type="button"
-                                                class="tag-option"
-                                                role="option"
-                                                on:click=move |_| add_category(cat.clone())
-                                            >
-                                                <span>
-                                                    {move || {
-                                                        category_label(locale.get(), &label_cat).to_owned()
-                                                    }}
-                                                </span>
-                                                {move || {
-                                                    let label = category_label(locale.get(), &id_str);
-                                                    (label != id_str.as_str())
-                                                        .then(|| {
-                                                            view! {
-                                                                <span class="tag-option-id mono muted">
-                                                                    {id_str.clone()}
-                                                                </span>
-                                                            }
-                                                        })
-                                                }}
-                                            </button>
-                                        }
-                                    }
+                                <For each=move || unassigned.get() key=|&cat| cat let(cat)>
+                                    <button
+                                        type="button"
+                                        class="tag-option"
+                                        role="option"
+                                        on:click=move |_| add_category(cat)
+                                    >
+                                        <span>{move || category_label(locale.get(), cat)}</span>
+                                        {move || {
+                                            let label = category_label(locale.get(), cat);
+                                            (label != cat.as_str())
+                                                .then(|| {
+                                                    view! {
+                                                        <span class="tag-option-id mono muted">{cat.as_str()}</span>
+                                                    }
+                                                })
+                                        }}
+                                    </button>
                                 </For>
                             </div>
 

@@ -3,6 +3,11 @@
 //! Adding a language means adding one catalog array and a variant. Missing
 //! keys fall back to the key itself so the UI never panics.
 
+use api_types::{
+    Category,
+    StandardCategory,
+};
+
 /// Supported UI languages.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Locale {
@@ -65,24 +70,31 @@ pub fn t(locale: Locale, key: &str) -> &'static str {
         })
 }
 
-/// Localized label for a desktop category, falling back to the raw id.
-pub fn category_label(locale: Locale, category: &str) -> &str {
+/// Localized label for a standard desktop category.
+pub fn standard_category_label(locale: Locale, category: StandardCategory) -> &'static str {
     let key = match category {
-        "AudioVideo" => "category.AudioVideo",
-        "Development" => "category.Development",
-        "Education" => "category.Education",
-        "Game" => "category.Game",
-        "Graphics" => "category.Graphics",
-        "Network" => "category.Network",
-        "Office" => "category.Office",
-        "Science" => "category.Science",
-        "Settings" => "category.Settings",
-        "System" => "category.System",
-        "Utility" => "category.Utility",
-        "Other" => "category.Other",
-        _ => return category,
+        StandardCategory::AudioVideo => "category.AudioVideo",
+        StandardCategory::Development => "category.Development",
+        StandardCategory::Education => "category.Education",
+        StandardCategory::Game => "category.Game",
+        StandardCategory::Graphics => "category.Graphics",
+        StandardCategory::Network => "category.Network",
+        StandardCategory::Office => "category.Office",
+        StandardCategory::Science => "category.Science",
+        StandardCategory::Settings => "category.Settings",
+        StandardCategory::System => "category.System",
+        StandardCategory::Utility => "category.Utility",
+        StandardCategory::Other => "category.Other",
     };
     t(locale, key)
+}
+
+/// Localized label for a desktop category, falling back to the raw interned identifier.
+pub fn category_label(locale: Locale, category: Category) -> &'static str {
+    match category {
+        Category::Standard(standard) => standard_category_label(locale, standard),
+        Category::Extra(extra) => extra.as_str(),
+    }
 }
 
 const EN_US: &[(&str, &str)] = &[
