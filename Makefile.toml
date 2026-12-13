@@ -131,7 +131,7 @@ args = ["build"]
 
 [tasks.ui-build-release]
 category = "Frontend"
-description = "Build the size-optimized release WebAssembly frontend via Trunk."
+description = "Build the speed-optimized release WebAssembly frontend via Trunk."
 command = "trunk"
 args = ["build", "--release", "--cargo-profile", "wasm-release"]
 

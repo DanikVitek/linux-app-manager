@@ -89,7 +89,9 @@ opt-level = 3
 panic = "abort"
 strip = true
 
-# Size-optimized release profile for the WASM frontend.
+# Speed-optimized release profile for the locally-served WASM frontend.
+# Keep `strip = false` so wasm-bindgen can read the `target_features` custom section;
+# wasm-opt (-O3) optimizes and strips the final artifact.
 [profile.wasm-release]
 inherits = "release"
-opt-level = "z"
+strip = false
