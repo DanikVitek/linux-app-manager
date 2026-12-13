@@ -22,6 +22,7 @@ use lam_backend::{
 use leptos::prelude::*;
 
 use crate::app::App;
+use crate::i18n::Locale;
 
 static INIT_EXECUTOR: Once = Once::new();
 
@@ -31,9 +32,10 @@ fn ensure_tokio_executor() {
     });
 }
 
-/// Rendered SSR body HTML and the inline JS hydration bootstrap script for `<head>`.
+/// Rendered SSR body HTML, resolved BCP-47 language tag, and inline hydration bootstrap script.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RenderedApp {
+    pub lang: &'static str,
     pub body_html: String,
     pub hydration_script: String,
 }
@@ -41,6 +43,13 @@ pub struct RenderedApp {
 /// Render `<App/>` asynchronously in-process using the provided backend state and host actions.
 pub async fn render_app(state: Arc<AppState>, host: Arc<dyn HostActions>) -> RenderedApp {
     ensure_tokio_executor();
+
+    let lang = {
+        let settings = state.settings();
+        let system_locale = lam_backend::apps::system_locale();
+        let tag = settings.locale.as_deref().unwrap_or(&system_locale);
+        Locale::from_tag(tag).tag()
+    };
 
     let shared_context = Arc::new(SsrSharedContext::new());
     let owner = Owner::new_root(Some(
@@ -68,25 +77,59 @@ pub async fn render_app(state: Arc<AppState>, host: Arc<dyn HostActions>) -> Ren
     owner.cleanup();
 
     RenderedApp {
+        lang,
         body_html,
         hydration_script,
     }
 }
 
-/// Inject the SSR body HTML and hydration data script into Trunk's built `index.html` template.
+fn replace_html_lang(html: &str, lang: &str) -> String {
+    let Some(start) = html.find("<html") else {
+        return html.to_owned();
+    };
+    let Some(rel_end) = html[start..].find('>') else {
+        return html.to_owned();
+    };
+    let end = start + rel_end;
+    let tag = &html[start..end];
+
+    let mut out = String::with_capacity(html.len() + lang.len() + 8);
+    out.push_str(&html[..start]);
+    if let Some(attr_start) = tag.find("lang=\"") {
+        let val_start = attr_start + "lang=\"".len();
+        if let Some(val_rel_end) = tag[val_start..].find('"') {
+            out.push_str(&tag[..val_start]);
+            out.push_str(lang);
+            out.push_str(&tag[val_start + val_rel_end..]);
+        } else {
+            out.push_str(tag);
+        }
+    } else {
+        out.push_str(tag);
+        out.push_str(" lang=\"");
+        out.push_str(lang);
+        out.push('"');
+    }
+    out.push_str(&html[end..]);
+    out
+}
+
+/// Inject the SSR body HTML, `<html lang>`, and hydration data script into Trunk's built
+/// `index.html` template.
 ///
 /// The hydration script is inserted right before `</head>` so `__RESOLVED_RESOURCES` is populated
 /// synchronously before Trunk's deferred `<script type="module">` initializes WASM hydration.
 pub fn inject_into_shell(shell_html: &str, rendered: &RenderedApp) -> String {
+    let with_lang = replace_html_lang(shell_html, rendered.lang);
     let script_tag = format!("<script>{}</script>", rendered.hydration_script);
-    let with_head = if let Some(idx) = shell_html.find("</head>") {
-        let mut out = String::with_capacity(shell_html.len() + script_tag.len());
-        out.push_str(&shell_html[..idx]);
+    let with_head = if let Some(idx) = with_lang.find("</head>") {
+        let mut out = String::with_capacity(with_lang.len() + script_tag.len());
+        out.push_str(&with_lang[..idx]);
         out.push_str(&script_tag);
-        out.push_str(&shell_html[idx..]);
+        out.push_str(&with_lang[idx..]);
         out
     } else {
-        format!("{script_tag}{shell_html}")
+        format!("{script_tag}{with_lang}")
     };
 
     if let Some(idx) = with_head.find("<body></body>") {
@@ -215,6 +258,36 @@ mod tests {
         assert!(script_pos < head_close);
         assert!(doc.contains("<body><"));
         assert!(!doc.contains("<body></body>"));
+        assert!(
+            doc.contains("<html lang=\"en-US\">") || doc.contains("<html lang=\"uk-UA\">"),
+            "expected resolved BCP-47 lang on <html>"
+        );
+    }
+
+    #[test]
+    fn inject_into_shell_sets_html_lang_for_both_supported_locales() {
+        for lang in ["en-US", "uk-UA"] {
+            let rendered = RenderedApp {
+                lang,
+                body_html: "<main></main>".to_owned(),
+                hydration_script: String::new(),
+            };
+            let html = inject_into_shell(SAMPLE_SHELL, &rendered);
+            assert!(html.contains(&format!("<html lang=\"{lang}\">")));
+            assert!(!html.contains("<html lang=\"en\">"));
+        }
+    }
+
+    #[test]
+    fn inject_into_shell_adds_lang_when_html_tag_has_none() {
+        let bare_shell = "<!doctype html><html><head></head><body></body></html>";
+        let rendered = RenderedApp {
+            lang: "uk-UA",
+            body_html: "<div></div>".to_owned(),
+            hydration_script: String::new(),
+        };
+        let html = inject_into_shell(bare_shell, &rendered);
+        assert!(html.contains("<html lang=\"uk-UA\">"));
     }
 
     proptest! {
@@ -222,14 +295,19 @@ mod tests {
         fn inject_into_shell_places_hydration_script_in_head_and_body_exact(
             body in "[a-zA-Z0-9 <>=\"'/-]{1,80}",
             script in "[a-zA-Z0-9_=;\\[\\] ]{0,80}",
+            use_uk in any::<bool>(),
         ) {
+            let lang = if use_uk { "uk-UA" } else { "en-US" };
             let rendered = RenderedApp {
+                lang,
                 body_html: body.clone(),
                 hydration_script: script.clone(),
             };
             let html = inject_into_shell(SAMPLE_SHELL, &rendered);
+            let expected_lang = format!("<html lang=\"{lang}\">");
             let expected_script = format!("<script>{script}</script></head>");
             let expected_body = format!("<body>{body}</body>");
+            prop_assert!(html.contains(&expected_lang));
             prop_assert!(html.contains(&expected_script));
             prop_assert!(html.contains(&expected_body));
         }

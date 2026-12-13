@@ -46,6 +46,19 @@ use crate::server_fns::{
 
 const SEARCH_DEBOUNCE_MS: f64 = 150.0;
 
+fn sync_document_lang(lang: &str) {
+    #[cfg(target_arch = "wasm32")]
+    {
+        if let Some(root) = document().document_element() {
+            let _ = root.set_attribute("lang", lang);
+        }
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        let _ = lang;
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Section {
     Installed,
@@ -648,6 +661,7 @@ pub fn App() -> impl IntoView {
                 };
                 let settings = RwSignal::new(boot_data.settings);
                 let locale = RwSignal::new(initial_locale);
+                Effect::new(move |_| sync_document_lang(locale.get().tag()));
                 let launch_target = boot_data.launch_install_target;
                 let _ = apps.by_ref().await;
                 move || {
