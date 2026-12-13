@@ -11,8 +11,9 @@ pub fn main_for(category: Category) -> StandardCategory {
     match category {
         Category::Standard(standard) => standard,
         Category::Extra(extra) => match extra.as_str() {
-            "Audio" | "Video" | "Player" | "Recorder" | "Mixer" | "TV" | "Music" | "Sequencer"
-            | "Tuner" => StandardCategory::AudioVideo,
+            "Player" | "Recorder" | "Mixer" | "TV" | "Music" | "Sequencer" | "Tuner" => {
+                StandardCategory::AudioVideo
+            }
             "IDE" | "Debugger" | "GUIDesigner" | "Profiling" | "RevisionControl"
             | "Translation" | "Database" | "WebDevelopment" => StandardCategory::Development,
             "Art" | "Languages" => StandardCategory::Education,

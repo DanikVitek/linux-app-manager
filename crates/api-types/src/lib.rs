@@ -33,6 +33,7 @@ pub use ustr::Ustr;
 /// naturally places `"Other"` at the end of sorted collections.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 pub enum StandardCategory {
+    Audio,
     AudioVideo,
     Development,
     Education,
@@ -44,12 +45,14 @@ pub enum StandardCategory {
     Settings,
     System,
     Utility,
+    Video,
     Other,
 }
 
 impl StandardCategory {
     /// Freedesktop registered main application categories (excluding [`Self::Other`]).
-    pub const REGISTERED: [Self; 11] = [
+    pub const REGISTERED: [Self; 13] = [
+        Self::Audio,
         Self::AudioVideo,
         Self::Development,
         Self::Education,
@@ -61,11 +64,13 @@ impl StandardCategory {
         Self::Settings,
         Self::System,
         Self::Utility,
+        Self::Video,
     ];
 
     /// Canonical Freedesktop identifier string.
     pub const fn as_str(self) -> &'static str {
         match self {
+            Self::Audio => "Audio",
             Self::AudioVideo => "AudioVideo",
             Self::Development => "Development",
             Self::Education => "Education",
@@ -77,6 +82,7 @@ impl StandardCategory {
             Self::Settings => "Settings",
             Self::System => "System",
             Self::Utility => "Utility",
+            Self::Video => "Video",
             Self::Other => "Other",
         }
     }
@@ -84,6 +90,7 @@ impl StandardCategory {
     /// Exact match against a standard category identifier.
     pub fn from_name(raw: &str) -> Option<Self> {
         match raw {
+            "Audio" => Some(Self::Audio),
             "AudioVideo" => Some(Self::AudioVideo),
             "Development" => Some(Self::Development),
             "Education" => Some(Self::Education),
@@ -95,6 +102,7 @@ impl StandardCategory {
             "Settings" => Some(Self::Settings),
             "System" => Some(Self::System),
             "Utility" => Some(Self::Utility),
+            "Video" => Some(Self::Video),
             "Other" => Some(Self::Other),
             _ => None,
         }

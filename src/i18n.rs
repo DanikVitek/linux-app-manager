@@ -73,6 +73,7 @@ pub fn t(locale: Locale, key: &str) -> &'static str {
 /// Localized label for a standard desktop category.
 pub fn standard_category_label(locale: Locale, category: StandardCategory) -> &'static str {
     let key = match category {
+        StandardCategory::Audio => "category.Audio",
         StandardCategory::AudioVideo => "category.AudioVideo",
         StandardCategory::Development => "category.Development",
         StandardCategory::Education => "category.Education",
@@ -84,6 +85,7 @@ pub fn standard_category_label(locale: Locale, category: StandardCategory) -> &'
         StandardCategory::Settings => "category.Settings",
         StandardCategory::System => "category.System",
         StandardCategory::Utility => "category.Utility",
+        StandardCategory::Video => "category.Video",
         StandardCategory::Other => "category.Other",
     };
     t(locale, key)
@@ -115,7 +117,8 @@ const EN_US: &[(&str, &str)] = &[
     ("category.all", "All"),
     ("category.more", "More categories"),
     ("category.filterPlaceholder", "Filter categories…"),
-    ("category.AudioVideo", "Audio & Video"),
+    ("category.Audio", "Audio"),
+    ("category.AudioVideo", "Multimedia"),
     ("category.Development", "Development"),
     ("category.Education", "Education"),
     ("category.Game", "Games"),
@@ -126,6 +129,7 @@ const EN_US: &[(&str, &str)] = &[
     ("category.Settings", "Settings"),
     ("category.System", "System"),
     ("category.Utility", "Utilities"),
+    ("category.Video", "Video"),
     ("category.Other", "Other"),
     ("source.desktopEntry", "Desktop entry"),
     ("source.managedAppImage", "Managed AppImage"),
@@ -306,7 +310,8 @@ const UK_UA: &[(&str, &str)] = &[
     ("category.all", "Усі"),
     ("category.more", "Інші категорії"),
     ("category.filterPlaceholder", "Фільтр категорій…"),
-    ("category.AudioVideo", "Аудіо та відео"),
+    ("category.Audio", "Аудіо"),
+    ("category.AudioVideo", "Мультимедіа"),
     ("category.Development", "Розробка"),
     ("category.Education", "Освіта"),
     ("category.Game", "Ігри"),
@@ -317,6 +322,7 @@ const UK_UA: &[(&str, &str)] = &[
     ("category.Settings", "Налаштування"),
     ("category.System", "Система"),
     ("category.Utility", "Утиліти"),
+    ("category.Video", "Відео"),
     ("category.Other", "Інше"),
     ("source.desktopEntry", "Запис .desktop"),
     ("source.managedAppImage", "Керований AppImage"),
