@@ -9,7 +9,13 @@ use std::{
 use api_types::Settings;
 
 use crate::error::Error;
-use crate::paths;
+use crate::{
+    paths,
+    util,
+};
+
+/// Default permissions for newly created settings files (`rw-r--r--`).
+const SETTINGS_FILE_MODE: u32 = 0o644;
 
 /// Read settings from disk, falling back to defaults when absent or invalid.
 pub fn load() -> Settings {
@@ -21,16 +27,10 @@ pub fn load() -> Settings {
 }
 
 /// Persist settings with an atomic rename.
-pub fn save(settings: &Settings) -> Result<(), Error> {
+pub async fn save(settings: &Settings) -> Result<(), Error> {
     let path = paths::settings_path();
-    if let Some(parent) = path.parent() {
-        paths::ensure_dir(parent)?;
-    }
     let contents = toml::to_string_pretty(settings)?;
-    let tmp = path.with_extension("toml.tmp");
-    fs::write(&tmp, contents)?;
-    fs::rename(&tmp, &path)?;
-    Ok(())
+    util::write_atomic(&path, contents.as_bytes(), SETTINGS_FILE_MODE, "settings").await
 }
 
 /// Expand a leading `~` and validate that the result is absolute.

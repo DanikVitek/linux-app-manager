@@ -1,7 +1,5 @@
 //! Application listing, editing, and desktop integration commands.
 
-use std::fs;
-use std::os::unix::fs as unix_fs;
 use std::path::{
     Path,
     PathBuf,
@@ -21,9 +19,18 @@ use api_types::{
     sanitize_desktop_id,
     sanitize_mime_type,
 };
+use futures::future;
+use futures::stream::{
+    self,
+    StreamExt as _,
+};
 use hashbrown::{
     HashMap,
     HashSet,
+};
+use tokio::{
+    fs,
+    task,
 };
 
 use crate::desktop::entry::{
@@ -44,6 +51,9 @@ use crate::{
     registry,
 };
 
+/// Maximum number of uncached application icons resolved and encoded concurrently.
+const ICON_LOAD_CONCURRENCY: usize = 16;
+
 /// Effective locale used for localized names.
 pub fn effective_locale(settings: &Settings) -> Option<Box<str>> {
     settings
@@ -53,12 +63,39 @@ pub fn effective_locale(settings: &Settings) -> Option<Box<str>> {
 }
 
 /// All applications visible to the user: desktop entries plus managed installs.
-pub fn list(state: &AppState) -> Result<Vec<AppInfo>, Error> {
+pub async fn list(state: &AppState) -> Result<Vec<AppInfo>, Error> {
     let settings = state.settings();
     let locale = effective_locale(&settings);
     let install_root = state.install_root()?;
     let applications_dir = paths::applications_dir();
-    let manifests = registry::list(&install_root);
+
+    let (manifests, entries, mime_defaults) = tokio::join!(
+        registry::list(&install_root),
+        desktop::scan(locale.as_deref(), settings.show_hidden),
+        desktop::mimeapps::MimeDefaults::load(),
+    );
+
+    // Resolve and cache every missing icon concurrently before assembling rows.
+    let uncached_icons: HashSet<Arc<str>> = entries
+        .iter()
+        .filter_map(|entry| entry.icon.as_ref())
+        .filter(|name| state.cached_icon(name).is_none())
+        .map(Arc::clone)
+        .collect();
+    if !uncached_icons.is_empty() {
+        let loaded: Vec<(Arc<str>, Option<Arc<str>>)> = stream::iter(uncached_icons)
+            .map(|name| async move {
+                let data = resolve_icon_data(&name).await;
+                (name, data)
+            })
+            .buffer_unordered(ICON_LOAD_CONCURRENCY)
+            .collect()
+            .await;
+        for (name, data) in loaded {
+            state.cache_icon(&name, data);
+        }
+    }
+
     let by_id: HashMap<&str, &registry::Manifest> = manifests
         .iter()
         .map(|manifest| (&*manifest.id, manifest))
@@ -68,13 +105,11 @@ pub fn list(state: &AppState) -> Result<Vec<AppInfo>, Error> {
         .map(|manifest| (manifest.desktop_file.as_path(), manifest))
         .collect();
 
-    let entries = desktop::scan(locale.as_deref(), settings.show_hidden);
     let installed_ids: HashSet<Arc<str>> = entries
         .iter()
         .map(|entry| Arc::clone(&entry.id))
         .chain(manifests.iter().map(|manifest| Arc::clone(&manifest.id)))
         .collect();
-    let mime_defaults = desktop::mimeapps::MimeDefaults::load();
     let mut seen: HashSet<Arc<str>> = HashSet::new();
     let mut apps: Vec<AppInfo> = Vec::with_capacity(entries.len() + manifests.len());
 
@@ -99,7 +134,7 @@ pub fn list(state: &AppState) -> Result<Vec<AppInfo>, Error> {
         let icon = entry
             .icon
             .as_deref()
-            .and_then(|name| cached_icon(state, name));
+            .and_then(|name| state.cached_icon(name).flatten());
         let can_rename = manifest.is_some() || entry.path.starts_with(&applications_dir);
         let default_mime_types =
             mime_defaults.default_mimes_for(&entry.id, &entry.mime_types, |id| {
@@ -130,14 +165,19 @@ pub fn list(state: &AppState) -> Result<Vec<AppInfo>, Error> {
 
     drop(by_id);
     drop(by_desktop);
-    for manifest in manifests {
-        if seen.contains(&manifest.id) {
-            continue;
+    let orphan_manifests: Vec<registry::Manifest> = manifests
+        .into_iter()
+        .filter(|manifest| !seen.contains(&manifest.id))
+        .collect();
+    let orphan_icons = future::join_all(orphan_manifests.iter().map(|manifest| async move {
+        match manifest.icon_files.first() {
+            Some(path) => icons::data_url(path).await.map(Arc::from),
+            None => None,
         }
-        let icon = manifest
-            .icon_files
-            .first()
-            .and_then(|path| icons::data_url(path).map(Arc::from));
+    }))
+    .await;
+
+    for (manifest, icon) in orphan_manifests.into_iter().zip(orphan_icons) {
         let default_mime_types =
             mime_defaults.default_mimes_for(&manifest.id, &manifest.mime_types, |id| {
                 installed_ids.contains(id)
@@ -173,18 +213,19 @@ pub fn list(state: &AppState) -> Result<Vec<AppInfo>, Error> {
 }
 
 /// Update properties (and optionally rename the `.desktop` file) of an installed application.
-pub fn update(state: &AppState, request: UpdateAppRequest) -> Result<AppInfo, Error> {
+pub async fn update(state: &AppState, request: UpdateAppRequest) -> Result<AppInfo, Error> {
     let settings = state.settings();
     let locale = effective_locale(&settings);
     let install_root = state.install_root()?;
-    let (info, invalidated_icons) = update_in_root(&install_root, locale.as_deref(), request)?;
+    let (info, invalidated_icons) =
+        update_in_root(&install_root, locale.as_deref(), request).await?;
     for icon_key in invalidated_icons {
         state.invalidate_icon(&icon_key);
     }
     Ok(info)
 }
 
-pub(crate) fn update_in_root(
+pub(crate) async fn update_in_root(
     install_root: &Path,
     locale: Option<&str>,
     request: UpdateAppRequest,
@@ -192,12 +233,11 @@ pub(crate) fn update_in_root(
     let applications_dir = paths::applications_dir();
     let bin_dir = paths::bin_dir();
 
-    let mut manifest = registry::find(install_root, &request.id);
-    let existing_desktop_path = manifest
-        .as_ref()
-        .map(|m| m.desktop_file.clone())
-        .filter(|path| path.is_file())
-        .or_else(|| find_desktop_file(&request.id, locale));
+    let mut manifest = registry::find(install_root, &request.id).await;
+    let existing_desktop_path = match manifest.as_ref().map(|m| m.desktop_file.clone()) {
+        Some(path) if is_file_async(&path).await => Some(path),
+        _ => find_desktop_file(&request.id, locale).await,
+    };
 
     if manifest.is_none() && existing_desktop_path.is_none() {
         return Err(Error::NotFound(
@@ -232,16 +272,16 @@ pub(crate) fn update_in_root(
     let new_payload_dir = install_root.join(target_id.as_ref());
     let new_bin_link = bin_dir.join(target_id.as_ref());
 
-    if renaming && target_desktop_path.exists() {
+    if renaming && fs::try_exists(&target_desktop_path).await? {
         return Err(Error::msg(format!(
             "desktop entry already exists: {target_id}.desktop"
         )));
     }
 
-    let mut file = existing_desktop_path
-        .as_deref()
-        .and_then(|path| DesktopFile::from_path(path).ok())
-        .unwrap_or_default();
+    let mut file = match existing_desktop_path.as_deref() {
+        Some(path) => DesktopFile::from_path(path).await.unwrap_or_default(),
+        None => DesktopFile::default(),
+    };
     file.set("Desktop Entry", "Type", "Application");
 
     let mut invalidated_icons: Vec<String> = Vec::new();
@@ -377,7 +417,7 @@ pub(crate) fn update_in_root(
             .map(str::trim)
             .filter(|name| !name.is_empty());
         let (new_icon_files, new_icon_name) =
-            install::install_manual_icon(Path::new(icon_path), &target_id, desired_name)?;
+            install::install_manual_icon(Path::new(icon_path), &target_id, desired_name).await?;
         if let Some(icon_name) = new_icon_name {
             file.set("Desktop Entry", "Icon", &icon_name);
             invalidated_icons.push(icon_name.to_string());
@@ -409,7 +449,7 @@ pub(crate) fn update_in_root(
         }
     }
 
-    paths::ensure_dir(&applications_dir)?;
+    paths::ensure_dir(&applications_dir).await?;
 
     if let Some(mut m) = manifest {
         let old_desktop_path = m.desktop_file.clone();
@@ -420,7 +460,10 @@ pub(crate) fn update_in_root(
             let old_executable = m.executable.clone();
 
             // Check explicit binary rename conflicts up front before mutating any files.
-            if request.rename_binary && old_bin_link != new_bin_link && new_bin_link.exists() {
+            if request.rename_binary
+                && old_bin_link != new_bin_link
+                && fs::try_exists(&new_bin_link).await?
+            {
                 return Err(Error::msg(format!(
                     "binary already exists: {}",
                     new_bin_link.display()
@@ -428,8 +471,8 @@ pub(crate) fn update_in_root(
             }
 
             let can_move_payload = old_payload_dir != new_payload_dir
-                && old_payload_dir.exists()
-                && !new_payload_dir.exists();
+                && fs::try_exists(&old_payload_dir).await?
+                && !fs::try_exists(&new_payload_dir).await?;
             let final_payload_dir = if can_move_payload {
                 new_payload_dir.clone()
             } else {
@@ -447,7 +490,7 @@ pub(crate) fn update_in_root(
             let (can_rename_appimage, final_executable) =
                 if m.source == registry::ManifestSource::AppImage {
                     let desired = final_payload_dir.join(format!("{target_id}.AppImage"));
-                    if executable_after_payload != desired && !desired.exists() {
+                    if executable_after_payload != desired && !fs::try_exists(&desired).await? {
                         (true, desired)
                     } else {
                         (false, executable_after_payload.clone())
@@ -458,41 +501,48 @@ pub(crate) fn update_in_root(
 
             // Allow migrating the bin symlink when the target path is free or only holds a
             // dangling symlink (target missing), while never clobbering a live binary/symlink.
-            let is_dangling_bin = new_bin_link.is_symlink() && !new_bin_link.exists();
-            let replaced_dangling_target = is_dangling_bin
-                .then(|| fs::read_link(&new_bin_link).ok())
-                .flatten();
-            let can_move_bin = old_bin_link != new_bin_link && !new_bin_link.exists();
+            let new_bin_exists = fs::try_exists(&new_bin_link).await?;
+            let is_dangling_bin = is_symlink_async(&new_bin_link).await && !new_bin_exists;
+            let replaced_dangling_target = if is_dangling_bin {
+                fs::read_link(&new_bin_link).await.ok()
+            } else {
+                None
+            };
+            let can_move_bin = old_bin_link != new_bin_link && !new_bin_exists;
             let final_bin_link = if can_move_bin {
                 new_bin_link.clone()
             } else {
                 old_bin_link.clone()
             };
 
-            let original_desktop_contents = (!renaming)
-                .then(|| fs::read(&target_desktop_path).ok())
-                .flatten();
+            let original_desktop_contents = if !renaming {
+                fs::read(&target_desktop_path).await.ok()
+            } else {
+                None
+            };
 
             if can_move_payload {
-                fs::rename(&old_payload_dir, &final_payload_dir)?;
+                fs::rename(&old_payload_dir, &final_payload_dir).await?;
             }
 
             let mut appimage_renamed = false;
-            let migrate_result = (|| -> Result<(), Error> {
+            let migrate_result = async {
                 if can_rename_appimage {
-                    fs::rename(&executable_after_payload, &final_executable)?;
+                    fs::rename(&executable_after_payload, &final_executable).await?;
                     appimage_renamed = true;
                 }
 
-                paths::ensure_dir(&bin_dir)?;
+                paths::ensure_dir(&bin_dir).await?;
                 if can_move_bin {
-                    if final_bin_link.is_symlink() {
-                        fs::remove_file(&final_bin_link)?;
+                    if is_symlink_async(&final_bin_link).await {
+                        fs::remove_file(&final_bin_link).await?;
                     }
-                    unix_fs::symlink(&final_executable, &final_bin_link)?;
-                } else if (can_move_payload || appimage_renamed) && final_bin_link.is_symlink() {
-                    let _ = fs::remove_file(&final_bin_link);
-                    unix_fs::symlink(&final_executable, &final_bin_link)?;
+                    fs::symlink(&final_executable, &final_bin_link).await?;
+                } else if (can_move_payload || appimage_renamed)
+                    && is_symlink_async(&final_bin_link).await
+                {
+                    let _ = fs::remove_file(&final_bin_link).await;
+                    fs::symlink(&final_executable, &final_bin_link).await?;
                 }
 
                 let bin_str = final_bin_link.display().to_string();
@@ -523,37 +573,40 @@ pub(crate) fn update_in_root(
                     }
                 }
 
-                fs::write(&target_desktop_path, file.render())?;
+                fs::write(&target_desktop_path, file.render()).await?;
 
                 m.id = Arc::clone(&target_id);
                 m.payload_dir = final_payload_dir.clone();
                 m.executable = final_executable.clone();
                 m.bin_link = final_bin_link.clone();
                 m.desktop_file = target_desktop_path.clone();
-                m.write()?;
-                Ok(())
-            })();
+                m.write().await?;
+                Ok::<(), Error>(())
+            }
+            .await;
 
             if let Err(err) = migrate_result {
                 if renaming && target_desktop_path != old_desktop_path {
-                    let _ = fs::remove_file(&target_desktop_path);
+                    let _ = fs::remove_file(&target_desktop_path).await;
                 } else if let Some(original) = original_desktop_contents {
-                    let _ = fs::write(&target_desktop_path, original);
+                    let _ = fs::write(&target_desktop_path, original).await;
                 }
                 if can_move_bin {
-                    let _ = fs::remove_file(&final_bin_link);
+                    let _ = fs::remove_file(&final_bin_link).await;
                     if let Some(dangling_target) = replaced_dangling_target {
-                        let _ = unix_fs::symlink(dangling_target, &final_bin_link);
+                        let _ = fs::symlink(dangling_target, &final_bin_link).await;
                     }
-                } else if (can_move_payload || appimage_renamed) && old_bin_link.is_symlink() {
-                    let _ = fs::remove_file(&old_bin_link);
-                    let _ = unix_fs::symlink(&old_executable, &old_bin_link);
+                } else if (can_move_payload || appimage_renamed)
+                    && is_symlink_async(&old_bin_link).await
+                {
+                    let _ = fs::remove_file(&old_bin_link).await;
+                    let _ = fs::symlink(&old_executable, &old_bin_link).await;
                 }
                 if appimage_renamed {
-                    let _ = fs::rename(&final_executable, &executable_after_payload);
+                    let _ = fs::rename(&final_executable, &executable_after_payload).await;
                 }
                 if can_move_payload {
-                    let _ = fs::rename(&final_payload_dir, &old_payload_dir);
+                    let _ = fs::rename(&final_payload_dir, &old_payload_dir).await;
                 }
                 return Err(err);
             }
@@ -561,37 +614,41 @@ pub(crate) fn update_in_root(
             if can_move_bin
                 && old_bin_link != final_bin_link
                 && old_bin_link.starts_with(&bin_dir)
-                && (old_bin_link.is_symlink() || old_bin_link.is_file())
+                && is_file_or_symlink_async(&old_bin_link).await
             {
-                let _ = fs::remove_file(&old_bin_link);
+                let _ = fs::remove_file(&old_bin_link).await;
             }
             if old_desktop_path != target_desktop_path
                 && old_desktop_path.starts_with(&applications_dir)
             {
-                let _ = fs::remove_file(&old_desktop_path);
+                let _ = fs::remove_file(&old_desktop_path).await;
             }
         } else {
-            fs::write(&target_desktop_path, file.render())?;
+            fs::write(&target_desktop_path, file.render()).await?;
             m.desktop_file = target_desktop_path.clone();
-            m.write()?;
+            m.write().await?;
         }
 
         let hicolor_dir = paths::hicolor_dir();
         for old_icon in obsolete_icons {
-            if old_icon.starts_with(&hicolor_dir) && old_icon.is_file() {
-                let _ = fs::remove_file(old_icon);
+            if old_icon.starts_with(&hicolor_dir) && is_file_async(&old_icon).await {
+                let _ = fs::remove_file(old_icon).await;
             }
         }
 
-        registry::update_desktop_database(&applications_dir);
+        registry::update_desktop_database(&applications_dir).await;
 
-        let parsed = DesktopEntry::from_file(&target_desktop_path, target_id, locale)?;
-        let icon = parsed
-            .icon
-            .as_deref()
-            .and_then(|name| icons::resolve_icon(name).and_then(|p| icons::data_url(&p)))
-            .map(Into::into);
-        let default_mime_types = default_mimes_for_single(&parsed.id, &parsed.mime_types);
+        let parsed = DesktopEntry::from_file(&target_desktop_path, target_id, locale).await?;
+        let icon_future = async {
+            match parsed.icon.as_deref() {
+                Some(name) => resolve_icon_data(name).await,
+                None => None,
+            }
+        };
+        let (icon, default_mime_types) = tokio::join!(
+            icon_future,
+            default_mimes_for_single(&parsed.id, &parsed.mime_types),
+        );
         let info = AppInfo {
             id: parsed.id,
             name: parsed.name,
@@ -620,28 +677,32 @@ pub(crate) fn update_in_root(
     }
 
     // Unmanaged desktop entry: write to user applications dir (either in-place/rename or override).
-    fs::write(&target_desktop_path, file.render())?;
+    fs::write(&target_desktop_path, file.render()).await?;
     if renaming
         && let Some(old_path) = existing_desktop_path
         && old_path != target_desktop_path
         && old_path.starts_with(&applications_dir)
     {
-        let _ = fs::remove_file(old_path);
+        let _ = fs::remove_file(old_path).await;
     }
-    registry::update_desktop_database(&applications_dir);
+    registry::update_desktop_database(&applications_dir).await;
 
-    let parsed = DesktopEntry::from_file(&target_desktop_path, target_id, locale)?;
-    let icon = parsed
-        .icon
-        .as_deref()
-        .and_then(|name| icons::resolve_icon(name).and_then(|p| icons::data_url(&p)))
-        .map(Into::into);
+    let parsed = DesktopEntry::from_file(&target_desktop_path, target_id, locale).await?;
+    let icon_future = async {
+        match parsed.icon.as_deref() {
+            Some(name) => resolve_icon_data(name).await,
+            None => None,
+        }
+    };
+    let (icon, default_mime_types) = tokio::join!(
+        icon_future,
+        default_mimes_for_single(&parsed.id, &parsed.mime_types),
+    );
     let source = if parsed.flatpak {
         AppSource::Flatpak
     } else {
         AppSource::DesktopEntry
     };
-    let default_mime_types = default_mimes_for_single(&parsed.id, &parsed.mime_types);
     let info = AppInfo {
         id: parsed.id,
         name: parsed.name,
@@ -666,37 +727,49 @@ pub(crate) fn update_in_root(
     Ok((info, invalidated_icons))
 }
 
-fn find_desktop_file(id: &str, locale: Option<&str>) -> Option<PathBuf> {
+async fn is_file_async(path: &Path) -> bool {
+    fs::metadata(path).await.is_ok_and(|meta| meta.is_file())
+}
+
+async fn is_symlink_async(path: &Path) -> bool {
+    fs::symlink_metadata(path)
+        .await
+        .is_ok_and(|meta| meta.file_type().is_symlink())
+}
+
+async fn is_file_or_symlink_async(path: &Path) -> bool {
+    fs::symlink_metadata(path)
+        .await
+        .is_ok_and(|meta| meta.is_file() || meta.file_type().is_symlink())
+}
+
+async fn find_desktop_file(id: &str, locale: Option<&str>) -> Option<PathBuf> {
+    let direct_name = format!("{id}.desktop");
     for data_dir in paths::data_dirs() {
-        let direct = data_dir.join("applications").join(format!("{id}.desktop"));
-        if direct.is_file() {
+        let direct = data_dir.join("applications").join(&direct_name);
+        if is_file_async(&direct).await {
             return Some(direct);
         }
     }
     desktop::scan(locale, true)
+        .await
         .into_iter()
         .find(|entry| entry.id.as_ref() == id)
         .map(|entry| entry.path)
 }
 
-fn cached_icon(state: &AppState, name: &str) -> Option<Arc<str>> {
-    if let Some(cached) = state.cached_icon(name) {
-        return cached;
-    }
-    let data = icons::resolve_icon(name)
-        .and_then(|path| icons::data_url(&path))
-        .map(Arc::<str>::from);
-    state.cache_icon(name, data.as_ref().map(Arc::clone));
-    data
+async fn resolve_icon_data(name: &str) -> Option<Arc<str>> {
+    let path = icons::resolve_icon(name).await?;
+    icons::data_url(&path).await.map(Arc::from)
 }
 
 /// Remove a managed application.
-pub fn uninstall(state: &AppState, id: &str) -> Result<(), Error> {
+pub async fn uninstall(state: &AppState, id: &str) -> Result<(), Error> {
     let install_root = state.install_root()?;
-    let manifest = registry::find(&install_root, id).ok_or_else(|| {
+    let manifest = registry::find(&install_root, id).await.ok_or_else(|| {
         Error::NotFound(format!("no managed application with id {id}").into_boxed_str())
     })?;
-    registry::remove(&manifest, &install_root)?;
+    registry::remove(&manifest, &install_root).await?;
     if let Some(icon_name) = manifest.icon_name.as_deref() {
         state.invalidate_icon(icon_name);
     }
@@ -705,18 +778,28 @@ pub fn uninstall(state: &AppState, id: &str) -> Result<(), Error> {
 }
 
 /// Register an application as the default handler for a MIME type or URI scheme.
-pub fn set_default_handler(id: &str, mime: &str) -> Result<(), Error> {
-    desktop::mimeapps::set_default(id, mime)
+pub async fn set_default_handler(id: &str, mime: &str) -> Result<(), Error> {
+    desktop::mimeapps::set_default(id, mime).await
 }
 
-fn default_mimes_for_single(app_id: &str, mime_types: &IndexSet<Arc<str>>) -> IndexSet<Arc<str>> {
+async fn default_mimes_for_single(
+    app_id: &str,
+    mime_types: &IndexSet<Arc<str>>,
+) -> IndexSet<Arc<str>> {
     if mime_types.is_empty() {
         return IndexSet::new();
     }
+    let defaults = desktop::mimeapps::MimeDefaults::load().await;
     let data_dirs = paths::data_dirs();
-    desktop::mimeapps::MimeDefaults::load().default_mimes_for(app_id, mime_types, |id| {
-        id == app_id || desktop_id_exists_in(&data_dirs, id)
+    let app_id = app_id.to_owned();
+    let mime_types = mime_types.clone();
+    task::spawn_blocking(move || {
+        defaults.default_mimes_for(&app_id, &mime_types, |id| {
+            id == app_id || desktop_id_exists_in(&data_dirs, id)
+        })
     })
+    .await
+    .unwrap_or_default()
 }
 
 fn desktop_id_exists_in(data_dirs: &[PathBuf], id: &str) -> bool {
@@ -764,10 +847,14 @@ pub fn locations() -> Vec<LocationEntry> {
 #[cfg(test)]
 mod tests {
     use std::fs::{
+        self,
         File,
         Permissions,
     };
-    use std::os::unix::fs::PermissionsExt as _;
+    use std::os::unix::fs::{
+        self as unix_fs,
+        PermissionsExt as _,
+    };
 
     use api_types::{
         InstallOptions,
@@ -776,6 +863,7 @@ mod tests {
     };
 
     use super::*;
+    use crate::util;
 
     fn make_godot_archive(root: &Path) -> PathBuf {
         let bundle = root.join("bundle");
@@ -820,83 +908,87 @@ mod tests {
                 ("XDG_CACHE_HOME", Some(cache_s.as_str())),
             ],
             || {
-                let installed = install::install(
-                    &install_root,
-                    None,
-                    InstallRequest {
-                        source: InstallSource::File(archive.display().to_string().into()),
-                        options: InstallOptions::default(),
-                    },
-                )
-                .unwrap();
-                let old_id = Arc::clone(&installed.id);
-                assert_ne!(old_id.as_ref(), "godot");
+                util::block_on(async {
+                    let installed = install::install(
+                        &install_root,
+                        None,
+                        InstallRequest {
+                            source: InstallSource::File(archive.display().to_string().into()),
+                            options: InstallOptions::default(),
+                        },
+                    )
+                    .await
+                    .unwrap();
+                    let old_id = Arc::clone(&installed.id);
+                    assert_ne!(old_id.as_ref(), "godot");
 
-                let old_desktop = data.join("applications").join(format!("{old_id}.desktop"));
-                let old_bin = home.join(".local/bin").join(old_id.as_ref());
-                assert!(old_desktop.is_file());
-                assert!(old_bin.is_symlink());
+                    let old_desktop = data.join("applications").join(format!("{old_id}.desktop"));
+                    let old_bin = home.join(".local/bin").join(old_id.as_ref());
+                    assert!(old_desktop.is_file());
+                    assert!(old_bin.is_symlink());
 
-                let (updated, _) = update_in_root(
-                    &install_root,
-                    None,
-                    UpdateAppRequest {
-                        id: Arc::clone(&old_id),
-                        desktop_id: Some("godot.desktop".into()),
-                        name: Some("Godot Engine".into()),
-                        version: Some("4.4.1".into()),
-                        generic_name: Some("Game Engine".into()),
-                        comment: Some("Cross-platform game engine".into()),
-                        categories: Some(IndexSet::from([
-                            Category::from_raw("Development"),
-                            Category::from_raw("IDE"),
-                        ])),
-                        mime_types: Some(IndexSet::from([Arc::from(
-                            "application/x-godot-project",
-                        )])),
-                        terminal: Some(false),
-                        startup_wm_class: Some("Godot".into()),
-                        ..Default::default()
-                    },
-                )
-                .unwrap();
+                    let (updated, _) = update_in_root(
+                        &install_root,
+                        None,
+                        UpdateAppRequest {
+                            id: Arc::clone(&old_id),
+                            desktop_id: Some("godot.desktop".into()),
+                            name: Some("Godot Engine".into()),
+                            version: Some("4.4.1".into()),
+                            generic_name: Some("Game Engine".into()),
+                            comment: Some("Cross-platform game engine".into()),
+                            categories: Some(IndexSet::from([
+                                Category::from_raw("Development"),
+                                Category::from_raw("IDE"),
+                            ])),
+                            mime_types: Some(IndexSet::from([Arc::from(
+                                "application/x-godot-project",
+                            )])),
+                            terminal: Some(false),
+                            startup_wm_class: Some("Godot".into()),
+                            ..Default::default()
+                        },
+                    )
+                    .await
+                    .unwrap();
 
-                assert_eq!(updated.id.as_ref(), "godot");
-                assert_eq!(updated.name.as_ref(), "Godot Engine");
-                assert_eq!(updated.generic_name.as_deref(), Some("Game Engine"));
-                assert_eq!(
-                    updated.comment.as_deref(),
-                    Some("Cross-platform game engine")
-                );
-                assert_eq!(updated.version.as_deref(), Some("4.4.1"));
-                assert_eq!(updated.startup_wm_class.as_deref(), Some("Godot"));
-                assert!(updated.managed);
-                assert!(updated.can_rename);
+                    assert_eq!(updated.id.as_ref(), "godot");
+                    assert_eq!(updated.name.as_ref(), "Godot Engine");
+                    assert_eq!(updated.generic_name.as_deref(), Some("Game Engine"));
+                    assert_eq!(
+                        updated.comment.as_deref(),
+                        Some("Cross-platform game engine")
+                    );
+                    assert_eq!(updated.version.as_deref(), Some("4.4.1"));
+                    assert_eq!(updated.startup_wm_class.as_deref(), Some("Godot"));
+                    assert!(updated.managed);
+                    assert!(updated.can_rename);
 
-                assert!(!old_desktop.exists());
-                assert!(!old_bin.exists());
-                assert!(!install_root.join(old_id.as_ref()).exists());
+                    assert!(!old_desktop.exists());
+                    assert!(!old_bin.exists());
+                    assert!(!install_root.join(old_id.as_ref()).exists());
 
-                let manifest = registry::find(&install_root, "godot").unwrap();
-                assert!(manifest.payload_dir.is_dir());
-                assert!(manifest.executable.is_file());
-                assert!(manifest.bin_link.is_symlink());
-                assert!(manifest.desktop_file.is_file());
-                assert_eq!(
-                    manifest.desktop_file,
-                    data.join("applications/godot.desktop")
-                );
+                    let manifest = registry::find(&install_root, "godot").await.unwrap();
+                    assert!(manifest.payload_dir.is_dir());
+                    assert!(manifest.executable.is_file());
+                    assert!(manifest.bin_link.is_symlink());
+                    assert!(manifest.desktop_file.is_file());
+                    assert_eq!(
+                        manifest.desktop_file,
+                        data.join("applications/godot.desktop")
+                    );
 
-                let desktop_text = fs::read_to_string(&manifest.desktop_file).unwrap();
-                assert!(desktop_text.contains("Name=Godot Engine"));
-                assert!(desktop_text.contains("GenericName=Game Engine"));
-                assert!(desktop_text.contains("Categories=Development;IDE;"));
-                assert!(desktop_text.contains(&manifest.bin_link.display().to_string()));
+                    let desktop_text = fs::read_to_string(&manifest.desktop_file).unwrap();
+                    assert!(desktop_text.contains("Name=Godot Engine"));
+                    assert!(desktop_text.contains("GenericName=Game Engine"));
+                    assert!(desktop_text.contains("Categories=Development;IDE;"));
+                    assert!(desktop_text.contains(&manifest.bin_link.display().to_string()));
 
-                registry::remove(&manifest, &install_root).unwrap();
-                assert!(!manifest.payload_dir.exists());
-                assert!(!manifest.desktop_file.exists());
-                assert!(!manifest.bin_link.exists());
+                    registry::remove(&manifest, &install_root).await.unwrap();
+                    assert!(!manifest.payload_dir.exists());
+                    assert!(!manifest.desktop_file.exists());
+                    assert!(!manifest.bin_link.exists());
+                });
             },
         );
     }
@@ -932,56 +1024,60 @@ mod tests {
                 ("XDG_CACHE_HOME", Some(cache_s.as_str())),
             ],
             || {
-                let installed = install::install(
-                    &install_root,
-                    None,
-                    InstallRequest {
-                        source: InstallSource::File(archive.display().to_string().into()),
-                        options: InstallOptions::default(),
-                    },
-                )
-                .unwrap();
-                let old_id = Arc::clone(&installed.id);
+                util::block_on(async {
+                    let installed = install::install(
+                        &install_root,
+                        None,
+                        InstallRequest {
+                            source: InstallSource::File(archive.display().to_string().into()),
+                            options: InstallOptions::default(),
+                        },
+                    )
+                    .await
+                    .unwrap();
+                    let old_id = Arc::clone(&installed.id);
 
-                let (updated, _) = update_in_root(
-                    &install_root,
-                    None,
-                    UpdateAppRequest {
-                        id: Arc::clone(&old_id),
-                        desktop_id: Some("godot".into()),
-                        name: Some("Godot".into()),
-                        ..Default::default()
-                    },
-                )
-                .unwrap();
+                    let (updated, _) = update_in_root(
+                        &install_root,
+                        None,
+                        UpdateAppRequest {
+                            id: Arc::clone(&old_id),
+                            desktop_id: Some("godot".into()),
+                            name: Some("Godot".into()),
+                            ..Default::default()
+                        },
+                    )
+                    .await
+                    .unwrap();
 
-                assert_eq!(updated.id.as_ref(), "godot");
-                assert!(data.join("applications/godot.desktop").is_file());
-                assert!(
-                    !data
-                        .join("applications")
-                        .join(format!("{old_id}.desktop"))
-                        .exists()
-                );
-                // Pre-existing user binary is preserved untouched.
-                assert_eq!(
-                    fs::read_to_string(&existing_bin).unwrap(),
-                    "#!/bin/sh\necho user-godot\n"
-                );
+                    assert_eq!(updated.id.as_ref(), "godot");
+                    assert!(data.join("applications/godot.desktop").is_file());
+                    assert!(
+                        !data
+                            .join("applications")
+                            .join(format!("{old_id}.desktop"))
+                            .exists()
+                    );
+                    // Pre-existing user binary is preserved untouched.
+                    assert_eq!(
+                        fs::read_to_string(&existing_bin).unwrap(),
+                        "#!/bin/sh\necho user-godot\n"
+                    );
 
-                // Manifest still points to the existing symlink and is resolvable by the new id.
-                let manifest = registry::find(&install_root, "godot").unwrap();
-                assert_eq!(manifest.bin_link, bin.join(old_id.as_ref()));
-                assert!(manifest.bin_link.is_symlink());
-                assert_eq!(
-                    fs::read_link(&manifest.bin_link).unwrap(),
-                    manifest.executable
-                );
-                assert!(manifest.executable.is_file());
+                    // Manifest still points to the existing symlink and is resolvable by the new id.
+                    let manifest = registry::find(&install_root, "godot").await.unwrap();
+                    assert_eq!(manifest.bin_link, bin.join(old_id.as_ref()));
+                    assert!(manifest.bin_link.is_symlink());
+                    assert_eq!(
+                        fs::read_link(&manifest.bin_link).unwrap(),
+                        manifest.executable
+                    );
+                    assert!(manifest.executable.is_file());
 
-                registry::remove(&manifest, &install_root).unwrap();
-                // Uninstalling must not delete the pre-existing user binary.
-                assert!(existing_bin.is_file());
+                    registry::remove(&manifest, &install_root).await.unwrap();
+                    // Uninstalling must not delete the pre-existing user binary.
+                    assert!(existing_bin.is_file());
+                });
             },
         );
     }
@@ -1019,39 +1115,43 @@ mod tests {
                 ("XDG_CACHE_HOME", Some(cache_s.as_str())),
             ],
             || {
-                let installed = install::install(
-                    &install_root,
-                    None,
-                    InstallRequest {
-                        source: InstallSource::File(archive.display().to_string().into()),
-                        options: InstallOptions::default(),
-                    },
-                )
-                .unwrap();
-                let old_id = Arc::clone(&installed.id);
+                util::block_on(async {
+                    let installed = install::install(
+                        &install_root,
+                        None,
+                        InstallRequest {
+                            source: InstallSource::File(archive.display().to_string().into()),
+                            options: InstallOptions::default(),
+                        },
+                    )
+                    .await
+                    .unwrap();
+                    let old_id = Arc::clone(&installed.id);
 
-                let (updated, _) = update_in_root(
-                    &install_root,
-                    None,
-                    UpdateAppRequest {
-                        id: Arc::clone(&old_id),
-                        desktop_id: Some("godot".into()),
-                        name: Some("Godot".into()),
-                        ..Default::default()
-                    },
-                )
-                .unwrap();
+                    let (updated, _) = update_in_root(
+                        &install_root,
+                        None,
+                        UpdateAppRequest {
+                            id: Arc::clone(&old_id),
+                            desktop_id: Some("godot".into()),
+                            name: Some("Godot".into()),
+                            ..Default::default()
+                        },
+                    )
+                    .await
+                    .unwrap();
 
-                assert_eq!(updated.id.as_ref(), "godot");
-                let manifest = registry::find(&install_root, "godot").unwrap();
-                assert_eq!(manifest.bin_link, dangling_bin);
-                assert!(manifest.bin_link.is_symlink());
-                assert!(manifest.bin_link.exists());
-                assert_eq!(
-                    fs::read_link(&manifest.bin_link).unwrap(),
-                    manifest.executable
-                );
-                assert!(!bin.join(old_id.as_ref()).exists());
+                    assert_eq!(updated.id.as_ref(), "godot");
+                    let manifest = registry::find(&install_root, "godot").await.unwrap();
+                    assert_eq!(manifest.bin_link, dangling_bin);
+                    assert!(manifest.bin_link.is_symlink());
+                    assert!(manifest.bin_link.exists());
+                    assert_eq!(
+                        fs::read_link(&manifest.bin_link).unwrap(),
+                        manifest.executable
+                    );
+                    assert!(!bin.join(old_id.as_ref()).exists());
+                });
             },
         );
     }
@@ -1082,24 +1182,27 @@ mod tests {
                 ("XDG_DATA_HOME", Some(data_s.as_str())),
             ],
             || {
-                let (updated, _) = update_in_root(
-                    &install_root,
-                    None,
-                    UpdateAppRequest {
-                        id: "messy-name-123".into(),
-                        desktop_id: Some("clean-app".into()),
-                        name: Some("Clean App".into()),
-                        categories: Some(IndexSet::from([Category::from_raw("Utility")])),
-                        ..Default::default()
-                    },
-                )
-                .unwrap();
+                util::block_on(async {
+                    let (updated, _) = update_in_root(
+                        &install_root,
+                        None,
+                        UpdateAppRequest {
+                            id: "messy-name-123".into(),
+                            desktop_id: Some("clean-app".into()),
+                            name: Some("Clean App".into()),
+                            categories: Some(IndexSet::from([Category::from_raw("Utility")])),
+                            ..Default::default()
+                        },
+                    )
+                    .await
+                    .unwrap();
 
-                assert_eq!(updated.id.as_ref(), "clean-app");
-                assert_eq!(updated.name.as_ref(), "Clean App");
-                assert!(!updated.managed);
-                assert!(!old_desktop.exists());
-                assert!(apps_dir.join("clean-app.desktop").is_file());
+                    assert_eq!(updated.id.as_ref(), "clean-app");
+                    assert_eq!(updated.name.as_ref(), "Clean App");
+                    assert!(!updated.managed);
+                    assert!(!old_desktop.exists());
+                    assert!(apps_dir.join("clean-app.desktop").is_file());
+                });
             },
         );
     }
@@ -1136,18 +1239,21 @@ mod tests {
                 ("XDG_DATA_HOME", Some(data_s.as_str())),
             ],
             || {
-                let err = update_in_root(
-                    &install_root,
-                    None,
-                    UpdateAppRequest {
-                        id: "first".into(),
-                        desktop_id: Some("second".into()),
-                        ..Default::default()
-                    },
-                );
-                assert!(err.is_err());
-                assert!(first.is_file());
-                assert!(second.is_file());
+                util::block_on(async {
+                    let err = update_in_root(
+                        &install_root,
+                        None,
+                        UpdateAppRequest {
+                            id: "first".into(),
+                            desktop_id: Some("second".into()),
+                            ..Default::default()
+                        },
+                    )
+                    .await;
+                    assert!(err.is_err());
+                    assert!(first.is_file());
+                    assert!(second.is_file());
+                });
             },
         );
     }
@@ -1183,69 +1289,74 @@ mod tests {
                 ("XDG_CACHE_HOME", Some(cache_s.as_str())),
             ],
             || {
-                let installed = install::install(
-                    &install_root,
-                    None,
-                    InstallRequest {
-                        source: InstallSource::File(archive.display().to_string().into()),
-                        options: InstallOptions::default(),
-                    },
-                )
-                .unwrap();
-                let old_id = Arc::clone(&installed.id);
+                util::block_on(async {
+                    let installed = install::install(
+                        &install_root,
+                        None,
+                        InstallRequest {
+                            source: InstallSource::File(archive.display().to_string().into()),
+                            options: InstallOptions::default(),
+                        },
+                    )
+                    .await
+                    .unwrap();
+                    let old_id = Arc::clone(&installed.id);
 
-                let (renamed, _) = update_in_root(
-                    &install_root,
-                    None,
-                    UpdateAppRequest {
-                        id: Arc::clone(&old_id),
-                        desktop_id: Some("godot".into()),
-                        ..Default::default()
-                    },
-                )
-                .unwrap();
-                assert_eq!(renamed.id.as_ref(), "godot");
-                assert_eq!(
-                    renamed.bin_link.as_deref(),
-                    Some(bin.join(old_id.as_ref()).display().to_string().as_str())
-                );
+                    let (renamed, _) = update_in_root(
+                        &install_root,
+                        None,
+                        UpdateAppRequest {
+                            id: Arc::clone(&old_id),
+                            desktop_id: Some("godot".into()),
+                            ..Default::default()
+                        },
+                    )
+                    .await
+                    .unwrap();
+                    assert_eq!(renamed.id.as_ref(), "godot");
+                    assert_eq!(
+                        renamed.bin_link.as_deref(),
+                        Some(bin.join(old_id.as_ref()).display().to_string().as_str())
+                    );
 
-                // User removes the old blocker, then manually requests renaming the binary.
-                fs::remove_file(&blocking_bin).unwrap();
+                    // User removes the old blocker, then manually requests renaming the binary.
+                    fs::remove_file(&blocking_bin).unwrap();
 
-                let (synced, _) = update_in_root(
-                    &install_root,
-                    None,
-                    UpdateAppRequest {
-                        id: "godot".into(),
-                        rename_binary: true,
-                        ..Default::default()
-                    },
-                )
-                .unwrap();
+                    let (synced, _) = update_in_root(
+                        &install_root,
+                        None,
+                        UpdateAppRequest {
+                            id: "godot".into(),
+                            rename_binary: true,
+                            ..Default::default()
+                        },
+                    )
+                    .await
+                    .unwrap();
 
-                let expected_bin = bin.join("godot");
-                assert_eq!(synced.id.as_ref(), "godot");
-                assert_eq!(
-                    synced.bin_link.as_deref(),
-                    Some(expected_bin.display().to_string().as_str())
-                );
-                assert_eq!(
-                    synced.executable.as_deref(),
-                    Some(expected_bin.display().to_string().as_str())
-                );
-                assert!(expected_bin.is_symlink());
-                assert!(!bin.join(old_id.as_ref()).exists());
+                    let expected_bin = bin.join("godot");
+                    assert_eq!(synced.id.as_ref(), "godot");
+                    assert_eq!(
+                        synced.bin_link.as_deref(),
+                        Some(expected_bin.display().to_string().as_str())
+                    );
+                    assert_eq!(
+                        synced.executable.as_deref(),
+                        Some(expected_bin.display().to_string().as_str())
+                    );
+                    assert!(expected_bin.is_symlink());
+                    assert!(!bin.join(old_id.as_ref()).exists());
 
-                let manifest = registry::find(&install_root, "godot").unwrap();
-                assert_eq!(manifest.bin_link, expected_bin);
-                assert_eq!(
-                    fs::read_link(&manifest.bin_link).unwrap(),
-                    manifest.executable
-                );
-                let desktop_text = fs::read_to_string(&manifest.desktop_file).unwrap();
-                assert!(desktop_text.contains(&expected_bin.display().to_string()));
-                assert!(!desktop_text.contains(old_id.as_ref()));
+                    let manifest = registry::find(&install_root, "godot").await.unwrap();
+                    assert_eq!(manifest.bin_link, expected_bin);
+                    assert_eq!(
+                        fs::read_link(&manifest.bin_link).unwrap(),
+                        manifest.executable
+                    );
+                    let desktop_text = fs::read_to_string(&manifest.desktop_file).unwrap();
+                    assert!(desktop_text.contains(&expected_bin.display().to_string()));
+                    assert!(!desktop_text.contains(old_id.as_ref()));
+                });
             },
         );
     }
@@ -1280,45 +1391,50 @@ mod tests {
                 ("XDG_CACHE_HOME", Some(cache_s.as_str())),
             ],
             || {
-                let installed = install::install(
-                    &install_root,
-                    None,
-                    InstallRequest {
-                        source: InstallSource::File(archive.display().to_string().into()),
-                        options: InstallOptions::default(),
-                    },
-                )
-                .unwrap();
-                let old_id = Arc::clone(&installed.id);
+                util::block_on(async {
+                    let installed = install::install(
+                        &install_root,
+                        None,
+                        InstallRequest {
+                            source: InstallSource::File(archive.display().to_string().into()),
+                            options: InstallOptions::default(),
+                        },
+                    )
+                    .await
+                    .unwrap();
+                    let old_id = Arc::clone(&installed.id);
 
-                update_in_root(
-                    &install_root,
-                    None,
-                    UpdateAppRequest {
-                        id: Arc::clone(&old_id),
-                        desktop_id: Some("godot".into()),
-                        ..Default::default()
-                    },
-                )
-                .unwrap();
+                    update_in_root(
+                        &install_root,
+                        None,
+                        UpdateAppRequest {
+                            id: Arc::clone(&old_id),
+                            desktop_id: Some("godot".into()),
+                            ..Default::default()
+                        },
+                    )
+                    .await
+                    .unwrap();
 
-                let err = update_in_root(
-                    &install_root,
-                    None,
-                    UpdateAppRequest {
-                        id: "godot".into(),
-                        rename_binary: true,
-                        ..Default::default()
-                    },
-                )
-                .unwrap_err();
-                assert!(err.to_string().contains("binary already exists"));
-                assert!(data.join("applications/godot.desktop").is_file());
-                assert!(bin.join(old_id.as_ref()).is_symlink());
-                assert_eq!(
-                    fs::read_to_string(&blocking_bin).unwrap(),
-                    "#!/bin/sh\necho blocker\n"
-                );
+                    let err = update_in_root(
+                        &install_root,
+                        None,
+                        UpdateAppRequest {
+                            id: "godot".into(),
+                            rename_binary: true,
+                            ..Default::default()
+                        },
+                    )
+                    .await
+                    .unwrap_err();
+                    assert!(err.to_string().contains("binary already exists"));
+                    assert!(data.join("applications/godot.desktop").is_file());
+                    assert!(bin.join(old_id.as_ref()).is_symlink());
+                    assert_eq!(
+                        fs::read_to_string(&blocking_bin).unwrap(),
+                        "#!/bin/sh\necho blocker\n"
+                    );
+                });
             },
         );
     }
@@ -1353,50 +1469,55 @@ mod tests {
                 ("XDG_CACHE_HOME", Some(cache_s.as_str())),
             ],
             || {
-                let installed = install::install(
-                    &install_root,
-                    None,
-                    InstallRequest {
-                        source: InstallSource::File(archive.display().to_string().into()),
-                        options: InstallOptions::default(),
-                    },
-                )
-                .unwrap();
-                let old_id = Arc::clone(&installed.id);
+                util::block_on(async {
+                    let installed = install::install(
+                        &install_root,
+                        None,
+                        InstallRequest {
+                            source: InstallSource::File(archive.display().to_string().into()),
+                            options: InstallOptions::default(),
+                        },
+                    )
+                    .await
+                    .unwrap();
+                    let old_id = Arc::clone(&installed.id);
 
-                update_in_root(
-                    &install_root,
-                    None,
-                    UpdateAppRequest {
-                        id: Arc::clone(&old_id),
-                        desktop_id: Some("godot".into()),
-                        ..Default::default()
-                    },
-                )
-                .unwrap();
+                    update_in_root(
+                        &install_root,
+                        None,
+                        UpdateAppRequest {
+                            id: Arc::clone(&old_id),
+                            desktop_id: Some("godot".into()),
+                            ..Default::default()
+                        },
+                    )
+                    .await
+                    .unwrap();
 
-                // Replace live blocker with a dangling symlink.
-                fs::remove_file(&blocking_bin).unwrap();
-                unix_fs::symlink(root.join("gone-godot"), &blocking_bin).unwrap();
-                assert!(blocking_bin.is_symlink() && !blocking_bin.exists());
+                    // Replace live blocker with a dangling symlink.
+                    fs::remove_file(&blocking_bin).unwrap();
+                    unix_fs::symlink(root.join("gone-godot"), &blocking_bin).unwrap();
+                    assert!(blocking_bin.is_symlink() && !blocking_bin.exists());
 
-                let (synced, _) = update_in_root(
-                    &install_root,
-                    None,
-                    UpdateAppRequest {
-                        id: "godot".into(),
-                        rename_binary: true,
-                        ..Default::default()
-                    },
-                )
-                .unwrap();
+                    let (synced, _) = update_in_root(
+                        &install_root,
+                        None,
+                        UpdateAppRequest {
+                            id: "godot".into(),
+                            rename_binary: true,
+                            ..Default::default()
+                        },
+                    )
+                    .await
+                    .unwrap();
 
-                assert_eq!(
-                    synced.bin_link.as_deref(),
-                    Some(blocking_bin.display().to_string().as_str())
-                );
-                assert!(blocking_bin.is_symlink() && blocking_bin.exists());
-                assert!(!bin.join(old_id.as_ref()).exists());
+                    assert_eq!(
+                        synced.bin_link.as_deref(),
+                        Some(blocking_bin.display().to_string().as_str())
+                    );
+                    assert!(blocking_bin.is_symlink() && blocking_bin.exists());
+                    assert!(!bin.join(old_id.as_ref()).exists());
+                });
             },
         );
     }
@@ -1427,17 +1548,20 @@ mod tests {
                 ("XDG_DATA_HOME", Some(data_s.as_str())),
             ],
             || {
-                let err = update_in_root(
-                    &install_root,
-                    None,
-                    UpdateAppRequest {
-                        id: "plain".into(),
-                        rename_binary: true,
-                        ..Default::default()
-                    },
-                )
-                .unwrap_err();
-                assert!(err.to_string().contains("unmanaged"));
+                util::block_on(async {
+                    let err = update_in_root(
+                        &install_root,
+                        None,
+                        UpdateAppRequest {
+                            id: "plain".into(),
+                            rename_binary: true,
+                            ..Default::default()
+                        },
+                    )
+                    .await
+                    .unwrap_err();
+                    assert!(err.to_string().contains("unmanaged"));
+                });
             },
         );
     }

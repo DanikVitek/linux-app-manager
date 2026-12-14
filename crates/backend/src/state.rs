@@ -51,8 +51,8 @@ impl AppState {
     }
 
     /// Replace and persist settings.
-    pub fn update_settings(&self, new: Settings) -> Result<Settings, Error> {
-        settings::save(&new)?;
+    pub async fn update_settings(&self, new: Settings) -> Result<Settings, Error> {
+        settings::save(&new).await?;
         *self.settings.write() = new.clone();
         Ok(new)
     }

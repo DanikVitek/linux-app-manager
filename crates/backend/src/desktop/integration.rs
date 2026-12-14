@@ -1,29 +1,30 @@
 //! Desktop environment integration helpers (KDE Dolphin KIO service menu).
 
-use std::env;
-use std::fs::{
-    self,
-    Permissions,
-};
-use std::io::{
-    self,
-    Write as _,
-};
-#[cfg(unix)]
-use std::os::unix::fs::PermissionsExt as _;
 use std::path::{
     Path,
     PathBuf,
 };
+use std::{
+    env,
+    io,
+};
 
 use api_types::SystemIntegrationStatus;
+use futures::future;
+use tokio::fs;
 
 use crate::desktop::entry::{
     escape_value,
     quote_exec_arg,
 };
 use crate::error::Error;
-use crate::paths;
+use crate::{
+    paths,
+    util,
+};
+
+/// Executable permissions so Dolphin trusts user-local service menus on Plasma 5 & 6 (`rwxr-xr-x`).
+const SERVICE_MENU_FILE_MODE: u32 = 0o755;
 
 /// File name of the KDE KIO service menu installed for Dolphin.
 pub const KDE_SERVICE_MENU_FILENAME: &str = "linux-app-manager-install.desktop";
@@ -112,27 +113,37 @@ pub fn render_kde_service_menu(exec_program: &str) -> Result<String, Error> {
 }
 
 /// Inspect current KDE context menu integration status.
-pub fn status() -> SystemIntegrationStatus {
+pub async fn status() -> SystemIntegrationStatus {
     let user_path = kde_user_service_menu_path();
     let system_dirs = paths::system_data_dirs();
     let exec = resolve_executable();
-    status_in(&user_path, &system_dirs, &exec, true)
+    status_in(&user_path, &system_dirs, &exec, true).await
 }
 
-pub(crate) fn status_in(
+async fn is_file_async(path: &Path) -> bool {
+    fs::metadata(path).await.is_ok_and(|meta| meta.is_file())
+}
+
+pub(crate) async fn status_in(
     user_menu_path: &Path,
     system_data_dirs: &[PathBuf],
     exec_program: &str,
     check_default_system_path: bool,
 ) -> SystemIntegrationStatus {
-    let kde_user_installed = user_menu_path.is_file();
-    let kde_system_installed = (check_default_system_path
-        && Path::new(KDE_SYSTEM_SERVICE_MENU_PATH).is_file())
-        || system_data_dirs.iter().any(|dir| {
-            dir.join("kio/servicemenus")
-                .join(KDE_SERVICE_MENU_FILENAME)
-                .is_file()
-        });
+    let user_check = is_file_async(user_menu_path);
+    let system_check = async {
+        if check_default_system_path && is_file_async(Path::new(KDE_SYSTEM_SERVICE_MENU_PATH)).await
+        {
+            return true;
+        }
+        let checks = future::join_all(system_data_dirs.iter().map(|dir| {
+            let candidate = dir.join("kio/servicemenus").join(KDE_SERVICE_MENU_FILENAME);
+            async move { is_file_async(&candidate).await }
+        }))
+        .await;
+        checks.into_iter().any(|exists| exists)
+    };
+    let (kde_user_installed, kde_system_installed) = tokio::join!(user_check, system_check);
     SystemIntegrationStatus {
         kde_user_installed,
         kde_system_installed,
@@ -145,34 +156,43 @@ pub(crate) fn status_in(
 ///
 /// # Errors
 /// Returns an error if the service menu file cannot be written or removed.
-pub fn set_kde_context_menu(enabled: bool) -> Result<SystemIntegrationStatus, Error> {
+pub async fn set_kde_context_menu(enabled: bool) -> Result<SystemIntegrationStatus, Error> {
     let user_path = kde_user_service_menu_path();
     let exec = resolve_executable();
     if enabled {
-        install_kde_service_menu_at(&user_path, &exec)?;
+        install_kde_service_menu_at(&user_path, &exec).await?;
     } else {
-        remove_kde_service_menu_at(&user_path)?;
+        remove_kde_service_menu_at(&user_path).await?;
     }
     let system_dirs = paths::system_data_dirs();
-    Ok(status_in(&user_path, &system_dirs, &exec, true))
+    Ok(status_in(&user_path, &system_dirs, &exec, true).await)
 }
 
 /// Atomically install (or update) the KDE service menu at `path`.
-pub(crate) fn install_kde_service_menu_at(path: &Path, exec_program: &str) -> Result<(), Error> {
+pub(crate) async fn install_kde_service_menu_at(
+    path: &Path,
+    exec_program: &str,
+) -> Result<(), Error> {
     let content = render_kde_service_menu(exec_program)?;
-    let target = resolve_writable_target(path)?;
-    write_atomic(&target, &content)
+    let target = util::resolve_writable_target(path, "service menu").await?;
+    util::write_atomic(
+        &target,
+        content.as_bytes(),
+        SERVICE_MENU_FILE_MODE,
+        "service menu",
+    )
+    .await
 }
 
 /// Remove the per-user KDE service menu at `path`, succeeding if it is already absent.
-pub(crate) fn remove_kde_service_menu_at(path: &Path) -> Result<(), Error> {
-    match fs::symlink_metadata(path) {
+pub(crate) async fn remove_kde_service_menu_at(path: &Path) -> Result<(), Error> {
+    match fs::symlink_metadata(path).await {
         Ok(meta) if meta.is_dir() => Err(Error::msg(format!(
             "service menu path is a directory: {}",
             path.display()
         ))),
         Ok(_) => {
-            fs::remove_file(path)?;
+            fs::remove_file(path).await?;
             Ok(())
         }
         Err(err) if err.kind() == io::ErrorKind::NotFound => Ok(()),
@@ -180,85 +200,15 @@ pub(crate) fn remove_kde_service_menu_at(path: &Path) -> Result<(), Error> {
     }
 }
 
-fn resolve_writable_target(path: &Path) -> Result<PathBuf, Error> {
-    let target = match fs::symlink_metadata(path) {
-        Ok(meta) if meta.file_type().is_symlink() => {
-            if !path.exists() {
-                return Err(Error::msg(format!(
-                    "refusing to overwrite dangling symlink: {}",
-                    path.display()
-                )));
-            }
-            fs::canonicalize(path)?
-        }
-        Ok(meta) if meta.is_dir() => {
-            return Err(Error::msg(format!(
-                "service menu path is a directory: {}",
-                path.display()
-            )));
-        }
-        Ok(_) => path.to_path_buf(),
-        Err(err) if err.kind() == io::ErrorKind::NotFound => path.to_path_buf(),
-        Err(err) => return Err(err.into()),
-    };
-
-    if let Ok(meta) = fs::metadata(&target) {
-        if meta.is_dir() {
-            return Err(Error::msg(format!(
-                "service menu target is a directory: {}",
-                target.display()
-            )));
-        }
-        if meta.permissions().readonly() {
-            return Err(Error::msg(format!(
-                "service menu file is read-only: {}",
-                target.display()
-            )));
-        }
-    }
-
-    Ok(target)
-}
-
-fn write_atomic(target: &Path, contents: &str) -> Result<(), Error> {
-    let parent = target
-        .parent()
-        .filter(|p| !p.as_os_str().is_empty())
-        .ok_or_else(|| {
-            Error::msg(format!(
-                "invalid service menu target path: {}",
-                target.display()
-            ))
-        })?;
-    fs::create_dir_all(parent)?;
-
-    let existing_perms = fs::metadata(target).ok().map(|meta| meta.permissions());
-
-    let mut tmp = tempfile::NamedTempFile::new_in(parent)?;
-    tmp.write_all(contents.as_bytes())?;
-    tmp.flush()?;
-    tmp.as_file().sync_all()?;
-
-    if let Some(perms) = existing_perms {
-        tmp.as_file().set_permissions(perms)?;
-    } else {
-        #[cfg(unix)]
-        {
-            // Executable bit ensures Dolphin trusts user-local service menus on Plasma 5 & 6.
-            tmp.as_file()
-                .set_permissions(Permissions::from_mode(0o755))?;
-        }
-    }
-
-    tmp.persist(target).map_err(|err| Error::Io(err.error))?;
-    Ok(())
-}
-
 #[cfg(test)]
 mod tests {
     use core::slice;
+    use std::fs;
     #[cfg(unix)]
-    use std::os::unix::fs as unix_fs;
+    use std::os::unix::fs::{
+        self as unix_fs,
+        PermissionsExt as _,
+    };
 
     use tempfile::TempDir;
 
@@ -342,15 +292,17 @@ mod tests {
         assert_eq!(fallback.as_ref(), "linux-app-manager");
     }
 
-    #[test]
-    fn install_and_remove_kde_service_menu_atomically() {
+    #[tokio::test]
+    async fn install_and_remove_kde_service_menu_atomically() {
         let dir = TempDir::new().unwrap();
         let menu_path = dir
             .path()
             .join("kio/servicemenus")
             .join(KDE_SERVICE_MENU_FILENAME);
 
-        install_kde_service_menu_at(&menu_path, "/opt/lam/linux-app-manager").unwrap();
+        install_kde_service_menu_at(&menu_path, "/opt/lam/linux-app-manager")
+            .await
+            .unwrap();
         assert!(menu_path.is_file());
 
         let contents = fs::read_to_string(&menu_path).unwrap();
@@ -360,57 +312,71 @@ mod tests {
             Some("/opt/lam/linux-app-manager --install %f")
         );
 
-        remove_kde_service_menu_at(&menu_path).unwrap();
+        remove_kde_service_menu_at(&menu_path).await.unwrap();
         assert!(!menu_path.exists());
     }
 
     #[cfg(unix)]
-    #[test]
-    fn install_sets_executable_permissions_on_unix() {
+    #[tokio::test]
+    async fn install_sets_executable_permissions_on_unix() {
         let dir = TempDir::new().unwrap();
         let menu_path = dir
             .path()
             .join("kio/servicemenus")
             .join(KDE_SERVICE_MENU_FILENAME);
 
-        install_kde_service_menu_at(&menu_path, "/usr/bin/linux-app-manager").unwrap();
+        install_kde_service_menu_at(&menu_path, "/usr/bin/linux-app-manager")
+            .await
+            .unwrap();
         let mode = fs::metadata(&menu_path).unwrap().permissions().mode() & 0o777;
         assert_eq!(mode, 0o755);
     }
 
-    #[test]
-    fn install_and_remove_are_idempotent() {
+    #[tokio::test]
+    async fn install_and_remove_are_idempotent() {
         let dir = TempDir::new().unwrap();
         let menu_path = dir.path().join(KDE_SERVICE_MENU_FILENAME);
 
-        remove_kde_service_menu_at(&menu_path).unwrap();
-        install_kde_service_menu_at(&menu_path, "/usr/bin/linux-app-manager").unwrap();
+        remove_kde_service_menu_at(&menu_path).await.unwrap();
+        install_kde_service_menu_at(&menu_path, "/usr/bin/linux-app-manager")
+            .await
+            .unwrap();
         let first = fs::read_to_string(&menu_path).unwrap();
-        install_kde_service_menu_at(&menu_path, "/usr/bin/linux-app-manager").unwrap();
+        install_kde_service_menu_at(&menu_path, "/usr/bin/linux-app-manager")
+            .await
+            .unwrap();
         let second = fs::read_to_string(&menu_path).unwrap();
         assert_eq!(first, second);
 
-        remove_kde_service_menu_at(&menu_path).unwrap();
-        remove_kde_service_menu_at(&menu_path).unwrap();
+        remove_kde_service_menu_at(&menu_path).await.unwrap();
+        remove_kde_service_menu_at(&menu_path).await.unwrap();
         assert!(!menu_path.exists());
     }
 
     #[cfg(unix)]
-    #[test]
-    fn install_rejects_dangling_symlink_and_directory() {
+    #[tokio::test]
+    async fn install_rejects_dangling_symlink_and_directory() {
         let dir = TempDir::new().unwrap();
         let dangling = dir.path().join("dangling.desktop");
         unix_fs::symlink(dir.path().join("missing.desktop"), &dangling).unwrap();
-        assert!(install_kde_service_menu_at(&dangling, "/usr/bin/lam").is_err());
+        assert!(
+            install_kde_service_menu_at(&dangling, "/usr/bin/lam")
+                .await
+                .is_err()
+        );
 
         let subdir = dir.path().join("dir.desktop");
         fs::create_dir_all(&subdir).unwrap();
-        assert!(install_kde_service_menu_at(&subdir, "/usr/bin/lam").is_err());
-        assert!(remove_kde_service_menu_at(&subdir).is_err());
+        assert!(
+            install_kde_service_menu_at(&subdir, "/usr/bin/lam")
+                .await
+                .is_err()
+        );
+        assert!(remove_kde_service_menu_at(&subdir).await.is_err());
     }
 
-    #[test]
-    fn status_detects_user_and_system_installations() {
+    #[tokio::test]
+    async fn status_detects_user_and_system_installations() {
         let dir = TempDir::new().unwrap();
         let user_path = dir
             .path()
@@ -421,17 +387,21 @@ mod tests {
             .join("kio/servicemenus")
             .join(KDE_SERVICE_MENU_FILENAME);
 
-        let initial = status_in(&user_path, slice::from_ref(&sys_data), "/bin/lam", false);
+        let initial = status_in(&user_path, slice::from_ref(&sys_data), "/bin/lam", false).await;
         assert!(!initial.kde_user_installed);
         assert!(!initial.kde_system_installed);
 
-        install_kde_service_menu_at(&sys_menu, "/usr/bin/linux-app-manager").unwrap();
-        let sys_only = status_in(&user_path, slice::from_ref(&sys_data), "/bin/lam", false);
+        install_kde_service_menu_at(&sys_menu, "/usr/bin/linux-app-manager")
+            .await
+            .unwrap();
+        let sys_only = status_in(&user_path, slice::from_ref(&sys_data), "/bin/lam", false).await;
         assert!(!sys_only.kde_user_installed);
         assert!(sys_only.kde_system_installed);
 
-        install_kde_service_menu_at(&user_path, "/bin/lam").unwrap();
-        let both = status_in(&user_path, slice::from_ref(&sys_data), "/bin/lam", false);
+        install_kde_service_menu_at(&user_path, "/bin/lam")
+            .await
+            .unwrap();
+        let both = status_in(&user_path, slice::from_ref(&sys_data), "/bin/lam", false).await;
         assert!(both.kde_user_installed);
         assert!(both.kde_system_installed);
     }
@@ -515,9 +485,13 @@ mod tests {
             fn install_kde_service_menu_is_idempotent(exec in exec_path_strategy()) {
                 let dir = TempDir::new().unwrap();
                 let path = dir.path().join(KDE_SERVICE_MENU_FILENAME);
-                install_kde_service_menu_at(&path, &exec).unwrap();
+                util::block_on(async {
+                    install_kde_service_menu_at(&path, &exec).await.unwrap();
+                });
                 let first = fs::read_to_string(&path).unwrap();
-                install_kde_service_menu_at(&path, &exec).unwrap();
+                util::block_on(async {
+                    install_kde_service_menu_at(&path, &exec).await.unwrap();
+                });
                 let second = fs::read_to_string(&path).unwrap();
                 prop_assert_eq!(first, second);
             }

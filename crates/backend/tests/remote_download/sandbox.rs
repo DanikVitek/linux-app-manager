@@ -6,6 +6,7 @@
 //! HTTP proxy variables so requests to the local mock server never route
 //! through an external proxy.
 
+use core::future::Future;
 use std::fs;
 use std::path::{
     Path,
@@ -93,6 +94,19 @@ impl Sandbox {
             ],
             operation,
         )
+    }
+
+    /// Execute an async `operation` inside a single-threaded Tokio runtime
+    /// while XDG directories point at this sandbox and proxy environment
+    /// variables are cleared for loopback HTTP traffic.
+    pub fn run_async<F: Future>(&self, operation: F) -> F::Output {
+        self.run(|| {
+            tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+                .expect("build test tokio runtime")
+                .block_on(operation)
+        })
     }
 
     /// Assert that no application payloads, `.desktop` files, or binary

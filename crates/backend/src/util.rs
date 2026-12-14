@@ -1,12 +1,40 @@
 //! Small helpers shared across the backend.
 
 use core::fmt::Write as _;
-use std::env;
-use std::fs::File;
+use std::fs::Permissions;
+#[cfg(unix)]
+use std::os::unix::fs::PermissionsExt as _;
 use std::path::{
     Path,
     PathBuf,
 };
+use std::{
+    env,
+    io,
+};
+
+use futures::stream::{
+    self,
+    FusedStream,
+};
+use tokio::io::{
+    AsyncReadExt as _,
+    AsyncWriteExt as _,
+};
+use tokio::sync::mpsc;
+use tokio::{
+    fs as async_fs,
+    task,
+};
+use walkdir::{
+    DirEntry,
+    WalkDir,
+};
+
+use crate::error::Error;
+
+/// Bounded channel capacity for streaming `WalkDir` entries from a blocking worker thread.
+const WALKDIR_CHANNEL_CAPACITY: usize = 64;
 
 /// Lowercase hexadecimal encoding.
 pub fn hex(bytes: &[u8]) -> String {
@@ -68,13 +96,29 @@ fn normalize_version(raw: &str) -> Option<String> {
 }
 
 /// Whether a file starts with the ELF magic bytes.
-pub fn is_elf(path: &Path) -> bool {
-    use std::io::Read as _;
-    let Ok(mut file) = File::open(path) else {
+pub async fn is_elf(path: &Path) -> bool {
+    let Ok(mut file) = async_fs::File::open(path).await else {
         return false;
     };
     let mut magic = [0u8; 4];
-    file.read_exact(&mut magic).is_ok() && magic == *b"\x7fELF"
+    file.read_exact(&mut magic).await.is_ok() && magic == *b"\x7fELF"
+}
+
+/// Stream entries produced by `walker` asynchronously using `spawn_blocking` + `tokio::sync::mpsc`.
+///
+/// The blocking traversal stops early if the returned stream is dropped before completion.
+pub(crate) fn walk_dir_stream(walker: WalkDir) -> impl FusedStream<Item = DirEntry> {
+    let (tx, rx) = mpsc::channel(WALKDIR_CHANNEL_CAPACITY);
+    task::spawn_blocking(move || {
+        for entry in walker.into_iter().filter_map(Result::ok) {
+            if tx.blocking_send(entry).is_err() {
+                break;
+            }
+        }
+    });
+    stream::unfold(rx, |mut rx| async move {
+        rx.recv().await.map(|entry| (entry, rx))
+    })
 }
 
 /// Expand a leading `~` in a user-supplied path.
@@ -128,6 +172,100 @@ pub fn file_name(path: &Path) -> String {
     path.file_name()
         .map(|name| name.to_string_lossy().into_owned())
         .unwrap_or_default()
+}
+
+/// Resolve `path` through live symlinks (so atomic writes never replace a symlink),
+/// rejecting dangling symlinks, directories, and read-only targets.
+pub(crate) async fn resolve_writable_target(path: &Path, label: &str) -> Result<PathBuf, Error> {
+    let target = match async_fs::symlink_metadata(path).await {
+        Ok(meta) if meta.file_type().is_symlink() => {
+            if !async_fs::try_exists(path).await? {
+                return Err(Error::msg(format!(
+                    "refusing to overwrite dangling symlink: {}",
+                    path.display()
+                )));
+            }
+            async_fs::canonicalize(path).await?
+        }
+        Ok(meta) if meta.is_dir() => {
+            return Err(Error::msg(format!(
+                "{label} path is a directory: {}",
+                path.display()
+            )));
+        }
+        Ok(_) => path.to_path_buf(),
+        Err(err) if err.kind() == io::ErrorKind::NotFound => path.to_path_buf(),
+        Err(err) => return Err(err.into()),
+    };
+
+    if let Ok(meta) = async_fs::metadata(&target).await {
+        if meta.is_dir() {
+            return Err(Error::msg(format!(
+                "{label} target is a directory: {}",
+                target.display()
+            )));
+        }
+        if meta.permissions().readonly() {
+            return Err(Error::msg(format!(
+                "{label} file is read-only: {}",
+                target.display()
+            )));
+        }
+    }
+
+    Ok(target)
+}
+
+/// Atomically write `contents` to `target` via a unique sibling temporary file,
+/// preserving existing permissions or applying `default_mode` for new files.
+pub(crate) async fn write_atomic(
+    target: &Path,
+    contents: &[u8],
+    #[cfg_attr(not(unix), allow(unused_variables))] default_mode: u32,
+    label: &str,
+) -> Result<(), Error> {
+    let parent = target
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .ok_or_else(|| Error::msg(format!("invalid {label} target path: {}", target.display())))?
+        .to_path_buf();
+    async_fs::create_dir_all(&parent).await?;
+
+    let existing_perms = async_fs::metadata(target)
+        .await
+        .ok()
+        .map(|meta| meta.permissions());
+
+    let tmp = task::spawn_blocking(move || tempfile::NamedTempFile::new_in(&parent)).await??;
+    let (std_file, mut temp_path) = tmp.into_parts();
+    let mut file = async_fs::File::from_std(std_file);
+    file.write_all(contents).await?;
+    file.flush().await?;
+    file.sync_all().await?;
+
+    if let Some(perms) = existing_perms {
+        file.set_permissions(perms).await?;
+    } else {
+        #[cfg(unix)]
+        {
+            file.set_permissions(Permissions::from_mode(default_mode))
+                .await?;
+        }
+    }
+    drop(file);
+
+    async_fs::rename(&temp_path, target).await?;
+    temp_path.disable_cleanup(true);
+    Ok(())
+}
+
+#[cfg(test)]
+pub(crate) fn block_on<F: core::future::Future>(future: F) -> F::Output {
+    tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .expect("build test tokio runtime")
+        .block_on(future)
 }
 
 #[cfg(test)]

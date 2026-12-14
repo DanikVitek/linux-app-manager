@@ -83,10 +83,12 @@ mod backend {
             .map_err(|err| ServerFnError::new(err.to_string()))
     }
 
+    pub fn map_error(error: AppError) -> ServerFnError {
+        ServerFnError::new(error.to_string())
+    }
+
     pub fn install_context(state: &AppState) -> Result<(PathBuf, Option<Box<str>>), ServerFnError> {
-        let install_root = state
-            .install_root()
-            .map_err(|err| ServerFnError::new(err.to_string()))?;
+        let install_root = state.install_root().map_err(map_error)?;
         let locale = apps::effective_locale(&state.settings());
         Ok((install_root, locale))
     }
@@ -107,7 +109,9 @@ pub async fn get_boot_data() -> Result<BootData, ServerFnError> {
 #[server(input = Cbor, output = Cbor, client = TauriClient, server = TauriServer)]
 pub async fn list_apps() -> Result<Vec<Arc<AppInfo>>, ServerFnError> {
     let state = backend::state()?;
-    let apps = backend::run_blocking(move || lam_backend::apps::list(&state)).await?;
+    let apps = lam_backend::apps::list(&state)
+        .await
+        .map_err(backend::map_error)?;
     Ok(apps.into_iter().map(Arc::new).collect())
 }
 
@@ -118,10 +122,9 @@ pub async fn inspect_install(
 ) -> Result<Arc<InstallPreview>, ServerFnError> {
     let state = backend::state()?;
     let (install_root, locale) = backend::install_context(&state)?;
-    let preview = backend::run_blocking(move || {
-        lam_backend::install::inspect(&install_root, locale.as_deref(), request)
-    })
-    .await?;
+    let preview = lam_backend::install::inspect(&install_root, locale.as_deref(), request)
+        .await
+        .map_err(backend::map_error)?;
     Ok(Arc::new(preview))
 }
 
@@ -130,16 +133,15 @@ pub async fn inspect_install(
 pub async fn install_app(request: InstallRequest) -> Result<Arc<AppInfo>, ServerFnError> {
     let state = backend::state()?;
     let (install_root, locale) = backend::install_context(&state)?;
-    let previous_icon = request
-        .options
-        .update_target
-        .as_deref()
-        .and_then(|target| lam_backend::registry::find(&install_root, target))
-        .and_then(|manifest| manifest.icon_name);
-    let info = backend::run_blocking(move || {
-        lam_backend::install::install(&install_root, locale.as_deref(), request)
-    })
-    .await?;
+    let previous_icon = match request.options.update_target.as_deref() {
+        Some(target) => lam_backend::registry::find(&install_root, target)
+            .await
+            .and_then(|manifest| manifest.icon_name),
+        None => None,
+    };
+    let info = lam_backend::install::install(&install_root, locale.as_deref(), request)
+        .await
+        .map_err(backend::map_error)?;
     if let Some(icon_name) = previous_icon.as_deref() {
         state.invalidate_icon(icon_name);
     }
@@ -154,7 +156,9 @@ pub async fn install_app(request: InstallRequest) -> Result<Arc<AppInfo>, Server
 #[server(input = Cbor, output = Cbor, client = TauriClient, server = TauriServer)]
 pub async fn update_app(request: UpdateAppRequest) -> Result<Arc<AppInfo>, ServerFnError> {
     let state = backend::state()?;
-    let info = backend::run_blocking(move || lam_backend::apps::update(&state, request)).await?;
+    let info = lam_backend::apps::update(&state, request)
+        .await
+        .map_err(backend::map_error)?;
     Ok(Arc::new(info))
 }
 
@@ -162,7 +166,9 @@ pub async fn update_app(request: UpdateAppRequest) -> Result<Arc<AppInfo>, Serve
 #[server(input = Cbor, output = Cbor, client = TauriClient, server = TauriServer)]
 pub async fn uninstall_app(id: Arc<str>) -> Result<(), ServerFnError> {
     let state = backend::state()?;
-    backend::run_blocking(move || lam_backend::apps::uninstall(&state, &id)).await
+    lam_backend::apps::uninstall(&state, &id)
+        .await
+        .map_err(backend::map_error)
 }
 
 /// List installed system packages (read-only).
@@ -171,8 +177,9 @@ pub async fn list_system_packages(
     query: Option<String>,
     limit: Option<usize>,
 ) -> Result<Vec<SystemPackage>, ServerFnError> {
-    backend::run_blocking(move || lam_backend::install::list_packages(query.as_deref(), limit))
+    lam_backend::install::list_packages(query.as_deref(), limit)
         .await
+        .map_err(backend::map_error)
 }
 
 /// Persist user settings.
@@ -180,18 +187,20 @@ pub async fn list_system_packages(
 pub async fn save_settings(settings: Settings) -> Result<Settings, ServerFnError> {
     let state = backend::state()?;
     if let Some(root) = &settings.install_root {
-        lam_backend::settings::resolve_install_root(Some(root))
-            .map_err(|err| ServerFnError::new(err.to_string()))?;
+        lam_backend::settings::resolve_install_root(Some(root)).map_err(backend::map_error)?;
     }
     state
         .update_settings(settings)
-        .map_err(|err| ServerFnError::new(err.to_string()))
+        .await
+        .map_err(backend::map_error)
 }
 
 /// Register an application as the default handler for a MIME type.
 #[server(input = Cbor, output = Cbor, client = TauriClient, server = TauriServer)]
 pub async fn set_default_handler(id: Arc<str>, mime: Arc<str>) -> Result<(), ServerFnError> {
-    backend::run_blocking(move || lam_backend::apps::set_default_handler(&id, &mime)).await
+    lam_backend::apps::set_default_handler(&id, &mime)
+        .await
+        .map_err(backend::map_error)
 }
 
 /// Open a native file picker for an application bundle.
@@ -235,12 +244,13 @@ pub async fn open_main_window() -> Result<(), ServerFnError> {
 /// Current desktop integration status (e.g. KDE Dolphin context menu).
 #[server(input = Cbor, output = Cbor, client = TauriClient, server = TauriServer)]
 pub async fn get_system_integration_status() -> Result<SystemIntegrationStatus, ServerFnError> {
-    backend::run_blocking(|| Ok(lam_backend::desktop::integration::status())).await
+    Ok(lam_backend::desktop::integration::status().await)
 }
 
 /// Enable or disable the per-user KDE Dolphin context menu entry.
 #[server(input = Cbor, output = Cbor, client = TauriClient, server = TauriServer)]
 pub async fn set_kde_context_menu(enabled: bool) -> Result<SystemIntegrationStatus, ServerFnError> {
-    backend::run_blocking(move || lam_backend::desktop::integration::set_kde_context_menu(enabled))
+    lam_backend::desktop::integration::set_kde_context_menu(enabled)
         .await
+        .map_err(backend::map_error)
 }

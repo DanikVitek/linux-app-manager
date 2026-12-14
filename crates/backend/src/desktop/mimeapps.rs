@@ -11,31 +11,32 @@
 //!   Unix file permissions, and writes atomically via `NamedTempFile::new_in` + `sync_all`
 //!   + `persist`.
 
-use std::env;
-use std::fs::{
-    self,
-    Permissions,
-};
-use std::io::{
-    self,
-    Write as _,
-};
-#[cfg(unix)]
-use std::os::unix::fs::PermissionsExt as _;
 use std::path::{
     Path,
     PathBuf,
 };
 use std::sync::Arc;
+use std::{
+    env,
+    io,
+};
 
 use api_types::{
     IndexSet,
     MAX_DESKTOP_ID_LEN,
     MAX_MIME_TYPE_LEN,
 };
+use futures::future;
+use tokio::fs;
 
 use crate::error::Error;
-use crate::paths;
+use crate::{
+    paths,
+    util,
+};
+
+/// Default permissions for newly created `mimeapps.list` files (`rw-r--r--`).
+const MIMEAPPS_FILE_MODE: u32 = 0o644;
 
 const DEFAULT_APPLICATIONS: &str = "Default Applications";
 const ADDED_ASSOCIATIONS: &str = "Added Associations";
@@ -302,26 +303,30 @@ pub struct MimeDefaults {
 
 impl MimeDefaults {
     /// Load all readable `mimeapps.list` files according to XDG environment variables.
-    pub fn load() -> Self {
+    pub async fn load() -> Self {
         let desktops = current_desktops_from_env();
         let config_dirs = paths::config_dirs();
         let data_dirs = paths::data_dirs();
-        Self::load_from_dirs(&config_dirs, &data_dirs, &desktops)
+        Self::load_from_dirs(&config_dirs, &data_dirs, &desktops).await
     }
 
     /// Load `mimeapps.list` files from explicit XDG directories and desktop prefixes.
-    pub fn load_from_dirs(
+    pub async fn load_from_dirs(
         config_dirs: &[PathBuf],
         data_dirs: &[PathBuf],
         desktops: &[Box<str>],
     ) -> Self {
         let paths = lookup_paths(config_dirs, data_dirs, desktops);
-        let mut files = Vec::new();
-        for path in paths {
-            if let Ok(contents) = fs::read_to_string(&path) {
-                files.push(MimeAppsFile::parse(&contents));
-            }
-        }
+        let files = future::join_all(paths.into_iter().map(|path| async move {
+            fs::read_to_string(&path)
+                .await
+                .ok()
+                .map(|contents| MimeAppsFile::parse(&contents))
+        }))
+        .await
+        .into_iter()
+        .flatten()
+        .collect();
         Self { files }
     }
 
@@ -358,13 +363,13 @@ impl MimeDefaults {
 
 /// Register `desktop_id` as the default handler for `mime` in the user's XDG `mimeapps.list`
 /// (and any already-existing `$XDG_CONFIG_HOME/<desktop>-mimeapps.list` that overrides `mime`).
-pub fn set_default(desktop_id: &str, mime: &str) -> Result<(), Error> {
+pub async fn set_default(desktop_id: &str, mime: &str) -> Result<(), Error> {
     let desktops = current_desktops_from_env();
-    set_default_in(&paths::config_home(), &desktops, desktop_id, mime)
+    set_default_in(&paths::config_home(), &desktops, desktop_id, mime).await
 }
 
 /// Register `desktop_id` as the default handler for `mime` under an explicit `config_home`.
-pub(crate) fn set_default_in(
+pub(crate) async fn set_default_in(
     config_home: &Path,
     desktops: &[Box<str>],
     desktop_id: &str,
@@ -375,28 +380,28 @@ pub(crate) fn set_default_in(
 
     // Always update the generic user mimeapps.list.
     let main_path = config_home.join("mimeapps.list");
-    update_file_set_default(&main_path, mime, &desktop_file)?;
+    update_file_set_default(&main_path, mime, &desktop_file).await?;
 
     // If a desktop-specific override file already exists and defines/removes this MIME type,
     // update it too so it does not shadow the new default. Never create new desktop files.
     for desktop in desktops {
         let desktop_path = config_home.join(format!("{desktop}-mimeapps.list"));
-        if fs::symlink_metadata(&desktop_path).is_err() {
+        if fs::symlink_metadata(&desktop_path).await.is_err() {
             continue;
         }
-        let existing = fs::read_to_string(&desktop_path)?;
+        let existing = fs::read_to_string(&desktop_path).await?;
         let parsed = MimeAppsFile::parse(&existing);
         if parsed.has_override_or_removal(mime, &desktop_file) {
-            update_file_set_default(&desktop_path, mime, &desktop_file)?;
+            update_file_set_default(&desktop_path, mime, &desktop_file).await?;
         }
     }
 
     Ok(())
 }
 
-fn update_file_set_default(path: &Path, mime: &str, desktop_file: &str) -> Result<(), Error> {
-    let target = resolve_writable_target(path)?;
-    let existing = match fs::read_to_string(&target) {
+async fn update_file_set_default(path: &Path, mime: &str, desktop_file: &str) -> Result<(), Error> {
+    let target = util::resolve_writable_target(path, "mimeapps").await?;
+    let existing = match fs::read_to_string(&target).await {
         Ok(contents) => contents,
         Err(err) if err.kind() == io::ErrorKind::NotFound => String::new(),
         Err(err) => return Err(err.into()),
@@ -404,83 +409,13 @@ fn update_file_set_default(path: &Path, mime: &str, desktop_file: &str) -> Resul
 
     let mut parsed = MimeAppsFile::parse(&existing);
     parsed.set_default(mime, desktop_file)?;
-    write_atomic(&target, &parsed.render())
-}
-
-/// Resolve `path` through live symlinks (so atomic writes never replace a symlink),
-/// rejecting dangling symlinks, directories, and read-only targets.
-fn resolve_writable_target(path: &Path) -> Result<PathBuf, Error> {
-    let target = match fs::symlink_metadata(path) {
-        Ok(meta) if meta.file_type().is_symlink() => {
-            if !path.exists() {
-                return Err(Error::msg(format!(
-                    "refusing to overwrite dangling symlink: {}",
-                    path.display()
-                )));
-            }
-            fs::canonicalize(path)?
-        }
-        Ok(meta) if meta.is_dir() => {
-            return Err(Error::msg(format!(
-                "mimeapps path is a directory: {}",
-                path.display()
-            )));
-        }
-        Ok(_) => path.to_path_buf(),
-        Err(err) if err.kind() == io::ErrorKind::NotFound => path.to_path_buf(),
-        Err(err) => return Err(err.into()),
-    };
-
-    if let Ok(meta) = fs::metadata(&target) {
-        if meta.is_dir() {
-            return Err(Error::msg(format!(
-                "mimeapps target is a directory: {}",
-                target.display()
-            )));
-        }
-        if meta.permissions().readonly() {
-            return Err(Error::msg(format!(
-                "mimeapps file is read-only: {}",
-                target.display()
-            )));
-        }
-    }
-
-    Ok(target)
-}
-
-fn write_atomic(target: &Path, contents: &str) -> Result<(), Error> {
-    let parent = target
-        .parent()
-        .filter(|p| !p.as_os_str().is_empty())
-        .ok_or_else(|| {
-            Error::msg(format!(
-                "invalid mimeapps target path: {}",
-                target.display()
-            ))
-        })?;
-    fs::create_dir_all(parent)?;
-
-    let existing_perms = fs::metadata(target).ok().map(|meta| meta.permissions());
-
-    let mut tmp = tempfile::NamedTempFile::new_in(parent)?;
-    tmp.write_all(contents.as_bytes())?;
-    tmp.flush()?;
-    tmp.as_file().sync_all()?;
-
-    if let Some(perms) = existing_perms {
-        tmp.as_file().set_permissions(perms)?;
-    } else {
-        #[cfg(unix)]
-        {
-            // Default user-writable permissions for newly created mimeapps.list.
-            tmp.as_file()
-                .set_permissions(Permissions::from_mode(0o644))?;
-        }
-    }
-
-    tmp.persist(target).map_err(|err| Error::Io(err.error))?;
-    Ok(())
+    util::write_atomic(
+        &target,
+        parsed.render().as_bytes(),
+        MIMEAPPS_FILE_MODE,
+        "mimeapps",
+    )
+    .await
 }
 
 /// Ordered candidate paths per Freedesktop MIME Applications Associations Spec 1.0.1.
@@ -612,19 +547,28 @@ fn normalize_desktop_file_id(raw: &str) -> Result<Box<str>, Error> {
 
 #[cfg(test)]
 mod tests {
+    use std::fs::{
+        self,
+        Permissions,
+    };
     #[cfg(unix)]
-    use std::os::unix::fs as unix_fs;
+    use std::os::unix::fs::{
+        self as unix_fs,
+        PermissionsExt as _,
+    };
 
     use hashbrown::HashSet;
 
     use super::*;
 
-    #[test]
-    fn creates_mimeapps_list_and_parent_dir_when_missing() {
+    #[tokio::test]
+    async fn creates_mimeapps_list_and_parent_dir_when_missing() {
         let temp = tempfile::tempdir().unwrap();
         let config_home = temp.path().join("nested/config");
 
-        set_default_in(&config_home, &[], "godot", "application/x-godot-project").unwrap();
+        set_default_in(&config_home, &[], "godot", "application/x-godot-project")
+            .await
+            .unwrap();
 
         let path = config_home.join("mimeapps.list");
         assert!(path.is_file());
@@ -640,8 +584,8 @@ mod tests {
         );
     }
 
-    #[test]
-    fn preserves_symlink_and_updates_target_atomically() {
+    #[tokio::test]
+    async fn preserves_symlink_and_updates_target_atomically() {
         let temp = tempfile::tempdir().unwrap();
         let dotfiles = temp.path().join("dotfiles");
         let config_home = temp.path().join("config");
@@ -657,7 +601,9 @@ mod tests {
         let link = config_home.join("mimeapps.list");
         unix_fs::symlink(&real_file, &link).unwrap();
 
-        set_default_in(&config_home, &[], "helix", "text/plain").unwrap();
+        set_default_in(&config_home, &[], "helix", "text/plain")
+            .await
+            .unwrap();
 
         assert!(
             link.is_symlink(),
@@ -676,8 +622,8 @@ mod tests {
         );
     }
 
-    #[test]
-    fn rejects_dangling_symlink_without_overwriting() {
+    #[tokio::test]
+    async fn rejects_dangling_symlink_without_overwriting() {
         let temp = tempfile::tempdir().unwrap();
         let config_home = temp.path().join("config");
         fs::create_dir_all(&config_home).unwrap();
@@ -686,15 +632,17 @@ mod tests {
         let link = config_home.join("mimeapps.list");
         unix_fs::symlink(&missing_target, &link).unwrap();
 
-        let err = set_default_in(&config_home, &[], "godot", "text/plain").unwrap_err();
+        let err = set_default_in(&config_home, &[], "godot", "text/plain")
+            .await
+            .unwrap_err();
         assert!(err.to_string().contains("dangling symlink"));
         assert!(link.is_symlink());
         assert_eq!(fs::read_link(&link).unwrap(), missing_target);
         assert!(!missing_target.exists());
     }
 
-    #[test]
-    fn rejects_invalid_mime_and_desktop_id_injection() {
+    #[tokio::test]
+    async fn rejects_invalid_mime_and_desktop_id_injection() {
         let temp = tempfile::tempdir().unwrap();
         let config_home = temp.path().join("config");
 
@@ -711,7 +659,9 @@ mod tests {
         ];
         for mime in bad_mimes {
             assert!(
-                set_default_in(&config_home, &[], "godot", mime).is_err(),
+                set_default_in(&config_home, &[], "godot", mime)
+                    .await
+                    .is_err(),
                 "expected invalid MIME to fail: {mime:?}"
             );
         }
@@ -730,7 +680,9 @@ mod tests {
         ];
         for id in bad_ids {
             assert!(
-                set_default_in(&config_home, &[], id, "text/plain").is_err(),
+                set_default_in(&config_home, &[], id, "text/plain")
+                    .await
+                    .is_err(),
                 "expected invalid desktop id to fail: {id:?}"
             );
         }
@@ -741,8 +693,8 @@ mod tests {
         );
     }
 
-    #[test]
-    fn updates_existing_desktop_override_without_creating_new_desktop_files() {
+    #[tokio::test]
+    async fn updates_existing_desktop_override_without_creating_new_desktop_files() {
         let temp = tempfile::tempdir().unwrap();
         let config_home = temp.path().join("config");
         fs::create_dir_all(&config_home).unwrap();
@@ -757,7 +709,9 @@ mod tests {
         )
         .unwrap();
 
-        set_default_in(&config_home, &desktops, "helix", "text/plain").unwrap();
+        set_default_in(&config_home, &desktops, "helix", "text/plain")
+            .await
+            .unwrap();
 
         // Main mimeapps.list updated.
         let main =
@@ -786,12 +740,14 @@ mod tests {
 
         // Setting a different MIME type not mentioned in kde-mimeapps.list leaves kde-mimeapps.list untouched.
         let kde_before = fs::read_to_string(&kde_file).unwrap();
-        set_default_in(&config_home, &desktops, "vlc", "video/mp4").unwrap();
+        set_default_in(&config_home, &desktops, "vlc", "video/mp4")
+            .await
+            .unwrap();
         assert_eq!(fs::read_to_string(&kde_file).unwrap(), kde_before);
     }
 
-    #[test]
-    fn lookup_respects_xdg_precedence_and_skips_missing_desktop_entries() {
+    #[tokio::test]
+    async fn lookup_respects_xdg_precedence_and_skips_missing_desktop_entries() {
         let temp = tempfile::tempdir().unwrap();
         let user_cfg = temp.path().join("user-config");
         let sys_cfg = temp.path().join("sys-config");
@@ -825,7 +781,8 @@ mod tests {
             &[user_cfg, sys_cfg],
             &[user_data, sys_data],
             &parse_current_desktops("KDE"),
-        );
+        )
+        .await;
 
         let installed: HashSet<Box<str>> = [
             Box::from("kate"),
@@ -930,8 +887,8 @@ image/png=gimp.desktop;
     }
 
     #[cfg(unix)]
-    #[test]
-    fn preserves_unix_file_permissions() {
+    #[tokio::test]
+    async fn preserves_unix_file_permissions() {
         let temp = tempfile::tempdir().unwrap();
         let config_home = temp.path().join("config");
         fs::create_dir_all(&config_home).unwrap();
@@ -940,15 +897,17 @@ image/png=gimp.desktop;
         fs::write(&path, "[Default Applications]\n").unwrap();
         fs::set_permissions(&path, Permissions::from_mode(0o600)).unwrap();
 
-        set_default_in(&config_home, &[], "godot", "text/plain").unwrap();
+        set_default_in(&config_home, &[], "godot", "text/plain")
+            .await
+            .unwrap();
 
         let mode = fs::metadata(&path).unwrap().permissions().mode() & 0o777;
         assert_eq!(mode, 0o600);
     }
 
     #[cfg(unix)]
-    #[test]
-    fn read_only_target_fails_cleanly_leaving_original_intact() {
+    #[tokio::test]
+    async fn read_only_target_fails_cleanly_leaving_original_intact() {
         let temp = tempfile::tempdir().unwrap();
         let config_home = temp.path().join("config");
         fs::create_dir_all(&config_home).unwrap();
@@ -958,7 +917,9 @@ image/png=gimp.desktop;
         fs::write(&path, original).unwrap();
         fs::set_permissions(&path, Permissions::from_mode(0o444)).unwrap();
 
-        let err = set_default_in(&config_home, &[], "helix", "text/plain").unwrap_err();
+        let err = set_default_in(&config_home, &[], "helix", "text/plain")
+            .await
+            .unwrap_err();
         assert!(err.to_string().contains("read-only"));
         assert_eq!(fs::read_to_string(&path).unwrap(), original);
 
@@ -1266,9 +1227,12 @@ image/png=gimp.desktop;
                 fs::write(config_home.join("mimeapps.list"), &doc).unwrap();
 
                 let desktops = parse_current_desktops(desktop_env);
-                set_default_in(&config_home, &desktops, &desktop_id, &mime).unwrap();
-
-                let defaults = MimeDefaults::load_from_dirs(&[config_home], &[], &desktops);
+                let defaults = util::block_on(async {
+                    set_default_in(&config_home, &desktops, &desktop_id, &mime)
+                        .await
+                        .unwrap();
+                    MimeDefaults::load_from_dirs(&[config_home], &[], &desktops).await
+                });
                 let mut installed: HashSet<Box<str>> = HashSet::new();
                 installed.insert(Box::from(desktop_id.as_str()));
 

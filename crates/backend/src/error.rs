@@ -38,6 +38,8 @@ pub enum Error {
     Walkdir(#[from] walkdir::Error),
     #[error("xdg directory error: {0}")]
     Xdg(#[from] xdg::BaseDirectoriesError),
+    #[error("background task failed: {0}")]
+    Task(#[from] tokio::task::JoinError),
     #[error("{0}")]
     Other(Box<str>),
 }
@@ -75,7 +77,7 @@ impl Error {
             Self::Zip(_) => "archive",
             Self::Walkdir(_) => "io",
             Self::Xdg(_) => "xdg",
-            Self::Other(_) => "other",
+            Self::Task(_) | Self::Other(_) => "other",
         }
     }
 

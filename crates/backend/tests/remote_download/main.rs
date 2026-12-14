@@ -110,13 +110,14 @@ fn remote_tar_gz_inspect_caches_and_install_reuses_verified_download() {
     let url = server.url(route);
     let sandbox = Sandbox::new();
 
-    sandbox.run(|| {
+    sandbox.run_async(async {
         // Act & Assert: inspect downloads once with no installation side effects.
         let preview = install::inspect(
             sandbox.install_root(),
             None,
             url_request(url.as_str(), sha.as_str()),
         )
+        .await
         .expect("inspect remote tar.gz");
         assert_eq!(preview.kind, BundleKind::TarGz);
         assert_eq!(preview.name.as_ref(), "Remote App");
@@ -139,6 +140,7 @@ fn remote_tar_gz_inspect_caches_and_install_reuses_verified_download() {
             None,
             url_request(url.as_str(), sha.as_str()),
         )
+        .await
         .expect("install remote tar.gz");
         assert_eq!(
             server.hits(route),
@@ -148,6 +150,7 @@ fn remote_tar_gz_inspect_caches_and_install_reuses_verified_download() {
         assert_eq!(installed.name.as_ref(), "Remote App");
 
         let manifest = registry::find(sandbox.install_root(), &installed.id)
+            .await
             .expect("manifest persisted for installed remote app");
         assert!(manifest.executable.is_file());
         assert!(manifest.desktop_file.is_file());
@@ -163,7 +166,9 @@ fn remote_tar_gz_inspect_caches_and_install_reuses_verified_download() {
         assert!(desktop.contains("MimeType=x-scheme-handler/remoteapp;"));
 
         // Act & Assert: uninstall removes payload, desktop entry, and symlink.
-        registry::remove(&manifest, sandbox.install_root()).expect("uninstall remote app");
+        registry::remove(&manifest, sandbox.install_root())
+            .await
+            .expect("uninstall remote app");
         assert!(!sandbox.install_root().join(installed.id.as_ref()).exists());
         assert!(!manifest.desktop_file.exists());
         assert!(!manifest.bin_link.exists());
@@ -204,13 +209,14 @@ fn remote_install_supports_tar_xz_tar_zst_and_zip_formats() {
         let sha = sha256_hex(bytes);
         let url = server.url(path);
 
-        sandbox.run(|| {
+        sandbox.run_async(async {
             // Act & Assert: inspect identifies the archive format from magic bytes.
             let preview = install::inspect(
                 sandbox.install_root(),
                 None,
                 url_request(url.as_str(), sha.as_str()),
             )
+            .await
             .unwrap_or_else(|err| panic!("inspect {path} failed: {err}"));
             assert_eq!(preview.kind, *expected_kind);
             assert_eq!(preview.executable.as_deref(), Some("bin/remoteapp"));
@@ -221,8 +227,10 @@ fn remote_install_supports_tar_xz_tar_zst_and_zip_formats() {
                 None,
                 url_request(url.as_str(), sha.as_str()),
             )
+            .await
             .unwrap_or_else(|err| panic!("install {path} failed: {err}"));
             let manifest = registry::find(sandbox.install_root(), &installed.id)
+                .await
                 .expect("manifest exists after install");
             assert_eq!(manifest.source, ManifestSource::Archive);
             assert_eq!(manifest.source_url.as_deref(), Some(url.as_str()));
@@ -267,13 +275,14 @@ fn remote_download_follows_http_redirects_and_chunked_transfer() {
     ]);
     let sandbox = Sandbox::new();
 
-    sandbox.run(|| {
+    sandbox.run_async(async {
         // Act
         let installed = install::install(
             sandbox.install_root(),
             None,
             url_request(server.url(redirect_route), sha.as_str()),
         )
+        .await
         .expect("install through redirect and chunked transfer");
 
         // Assert
@@ -281,6 +290,7 @@ fn remote_download_follows_http_redirects_and_chunked_transfer() {
         assert_eq!(server.hits(target_route), 1);
         assert_eq!(installed.name.as_ref(), "Remote App");
         let manifest = registry::find(sandbox.install_root(), &installed.id)
+            .await
             .expect("manifest recorded after redirected install");
         assert!(manifest.executable.is_file());
     });
@@ -323,7 +333,7 @@ fn remote_update_replaces_installed_app_in_place() {
     ]);
     let sandbox = Sandbox::new();
 
-    sandbox.run(|| {
+    sandbox.run_async(async {
         // Act: install v1, then update in place to v2.
         let v1_url = server.url("/releases/v1.tar.gz");
         let first = install::install(
@@ -331,6 +341,7 @@ fn remote_update_replaces_installed_app_in_place() {
             None,
             url_request(v1_url.as_str(), v1_sha.as_str()),
         )
+        .await
         .expect("install remote v1");
 
         let v2_url = server.url("/releases/v2.tar.gz");
@@ -345,11 +356,13 @@ fn remote_update_replaces_installed_app_in_place() {
             },
         };
         let updated = install::install(sandbox.install_root(), None, update_request)
+            .await
             .expect("update remote app in place");
 
         // Assert: same ID, updated version/manifest/binary.
         assert_eq!(updated.id, first.id);
         let manifest = registry::find(sandbox.install_root(), &updated.id)
+            .await
             .expect("manifest exists after remote update");
         assert_eq!(manifest.version.as_deref(), Some("2.0.0"));
         assert_eq!(manifest.source, ManifestSource::Archive);
@@ -379,7 +392,7 @@ fn remote_download_recovers_from_corrupted_cached_file() {
     )]);
     let sandbox = Sandbox::new();
 
-    sandbox.run(|| {
+    sandbox.run_async(async {
         let downloads = sandbox.downloads_dir();
         fs::create_dir_all(&downloads).expect("create downloads cache dir");
         let cached_path = downloads.join(&sha);
@@ -391,6 +404,7 @@ fn remote_download_recovers_from_corrupted_cached_file() {
             None,
             url_request(server.url(route), sha.as_str()),
         )
+        .await
         .expect("inspect should discard corrupt cache and re-download");
 
         // Assert
@@ -419,13 +433,14 @@ fn remote_download_accepts_uppercase_and_whitespace_padded_sha256() {
     )]);
     let sandbox = Sandbox::new();
 
-    sandbox.run(|| {
+    sandbox.run_async(async {
         // Act
         let preview = install::inspect(
             sandbox.install_root(),
             None,
             url_request(server.url(route), sha_padded_upper),
         )
+        .await
         .expect("inspect with padded uppercase sha256");
 
         // Assert
@@ -475,7 +490,7 @@ fn remote_http_error_statuses_fail_without_caching_or_installing() {
     let placeholder_sha = "a".repeat(SHA256_HEX_LEN);
     let sandbox = Sandbox::new();
 
-    sandbox.run(|| {
+    sandbox.run_async(async {
         for (path, status, _) in &error_cases {
             // Act
             let err = install::install(
@@ -483,6 +498,7 @@ fn remote_http_error_statuses_fail_without_caching_or_installing() {
                 None,
                 url_request(server.url(path), placeholder_sha.as_str()),
             )
+            .await
             .expect_err("non-2xx HTTP status must fail");
 
             // Assert
@@ -527,13 +543,14 @@ fn remote_checksum_mismatch_rejects_tampered_payload_without_caching() {
     )]);
     let sandbox = Sandbox::new();
 
-    sandbox.run(|| {
+    sandbox.run_async(async {
         // Act
         let err = install::install(
             sandbox.install_root(),
             None,
             url_request(server.url(route), expected_sha.as_str()),
         )
+        .await
         .expect_err("tampered download must fail checksum verification");
 
         // Assert
@@ -569,13 +586,14 @@ fn remote_truncated_response_fails_cleanly_without_caching() {
     )]);
     let sandbox = Sandbox::new();
 
-    sandbox.run(|| {
+    sandbox.run_async(async {
         // Act
         let err = install::install(
             sandbox.install_root(),
             None,
             url_request(server.url(route), expected_sha.as_str()),
         )
+        .await
         .expect_err("truncated HTTP response must fail");
 
         // Assert
@@ -616,13 +634,14 @@ fn remote_redirect_loop_and_unreachable_server_return_download_error() {
     let placeholder_sha = "b".repeat(SHA256_HEX_LEN);
     let sandbox = Sandbox::new();
 
-    sandbox.run(|| {
+    sandbox.run_async(async {
         // Act & Assert: redirect loop exceeds client redirect limit.
         let loop_err = install::inspect(
             sandbox.install_root(),
             None,
             url_request(server.url("/loop-a"), placeholder_sha.as_str()),
         )
+        .await
         .expect_err("redirect loop must fail");
         assert!(
             matches!(loop_err, Error::Download(_)),
@@ -636,6 +655,7 @@ fn remote_redirect_loop_and_unreachable_server_return_download_error() {
             None,
             url_request(refused_url, placeholder_sha.as_str()),
         )
+        .await
         .expect_err("unreachable remote server must fail");
         assert!(
             matches!(refused_err, Error::Download(_)),
@@ -666,13 +686,14 @@ fn remote_unsupported_format_file_rejected_before_extraction() {
     let url = server.url(route);
     let sandbox = Sandbox::new();
 
-    sandbox.run(|| {
+    sandbox.run_async(async {
         // Act & Assert
         let inspect_err = install::inspect(
             sandbox.install_root(),
             None,
             url_request(url.as_str(), html_sha.as_str()),
         )
+        .await
         .expect_err("HTML payload must be rejected as unsupported format");
         assert!(matches!(inspect_err, Error::UnsupportedFormat));
         assert_eq!(inspect_err.code(), "unsupportedFormat");
@@ -682,6 +703,7 @@ fn remote_unsupported_format_file_rejected_before_extraction() {
             None,
             url_request(url.as_str(), html_sha.as_str()),
         )
+        .await
         .expect_err("HTML payload must not install");
         assert!(matches!(install_err, Error::UnsupportedFormat));
         sandbox.assert_no_installed_artifacts();
@@ -732,13 +754,14 @@ fn remote_corrupt_archives_fail_extraction_without_installing() {
         let sha = sha256_hex(body);
         let url = server.url(path);
 
-        sandbox.run(|| {
+        sandbox.run_async(async {
             // Act
             let err = install::install(
                 sandbox.install_root(),
                 None,
                 url_request(url.as_str(), sha.as_str()),
             )
+            .await
             .expect_err("corrupt archive must fail extraction");
 
             // Assert
@@ -786,13 +809,14 @@ fn remote_path_traversal_tar_and_zip_archives_rejected_safely() {
         let sha = sha256_hex(body);
         let url = server.url(path);
 
-        sandbox.run(|| {
+        sandbox.run_async(async {
             // Act
             let err = install::install(
                 sandbox.install_root(),
                 None,
                 url_request(url.as_str(), sha.as_str()),
             )
+            .await
             .expect_err("path-traversal archive must be rejected");
 
             // Assert
@@ -833,13 +857,14 @@ fn remote_archive_without_executable_rejected_on_inspect_and_install() {
     let url = server.url(route);
     let sandbox = Sandbox::new();
 
-    sandbox.run(|| {
+    sandbox.run_async(async {
         // Act & Assert: inspect fails fast with InvalidBundle.
         let inspect_err = install::inspect(
             sandbox.install_root(),
             None,
             url_request(url.as_str(), sha.as_str()),
         )
+        .await
         .expect_err("inspecting bundle with no executable must fail");
         assert!(
             matches!(inspect_err, Error::InvalidBundle(_)),
@@ -853,6 +878,7 @@ fn remote_archive_without_executable_rejected_on_inspect_and_install() {
             None,
             url_request(url.as_str(), sha.as_str()),
         )
+        .await
         .expect_err("installing bundle with no executable must fail");
         assert!(
             matches!(install_err, Error::InvalidBundle(_)),
@@ -912,17 +938,21 @@ mod props {
         let sandbox = Sandbox::new();
 
         sandbox.run(|| {
+            let rt = tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+                .expect("build test tokio runtime");
             proptest!(
                 ProptestConfig {
                     cases: PROPTEST_VALIDATION_CASES,
                     ..ProptestConfig::default()
                 },
                 |(bad_sha in invalid_sha256_strategy())| {
-                    let result = install::inspect(
+                    let result = rt.block_on(install::inspect(
                         sandbox.install_root(),
                         None,
                         url_request(url.as_str(), bad_sha),
-                    );
+                    ));
                     prop_assert!(result.is_err());
                     prop_assert_eq!(server.total_hits(), 0);
                 }
@@ -941,6 +971,10 @@ mod props {
         let sandbox = Sandbox::new();
 
         sandbox.run(|| {
+            let rt = tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+                .expect("build test tokio runtime");
             proptest!(
                 ProptestConfig {
                     cases: PROPTEST_NETWORK_CASES,
@@ -959,11 +993,11 @@ mod props {
                         },
                     );
 
-                    let result = install::inspect(
+                    let result = rt.block_on(install::inspect(
                         sandbox.install_root(),
                         None,
                         url_request(url.as_str(), sha),
-                    );
+                    ));
                     prop_assert!(matches!(result, Err(Error::UnsupportedFormat)));
                 }
             );
@@ -984,6 +1018,10 @@ mod props {
         let sandbox = Sandbox::new();
 
         sandbox.run(|| {
+            let rt = tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+                .expect("build test tokio runtime");
             proptest!(
                 ProptestConfig {
                     cases: PROPTEST_NETWORK_CASES,
@@ -1001,11 +1039,11 @@ mod props {
                         },
                     );
 
-                    let result = install::install(
+                    let result = rt.block_on(install::install(
                         sandbox.install_root(),
                         None,
                         url_request(url.as_str(), expected_sha.as_str()),
-                    );
+                    ));
                     match result {
                         Err(Error::ChecksumMismatch { expected, actual }) => {
                             prop_assert_eq!(expected.as_ref(), expected_sha.as_str());

@@ -19,9 +19,13 @@ use std::path::{
     Path,
     PathBuf,
 };
-use std::process::Command;
 
 use api_types::BundleKind;
+use tokio::process::Command;
+use tokio::{
+    fs as async_fs,
+    task,
+};
 use zip::ZipArchive;
 
 use crate::error::Error;
@@ -30,17 +34,18 @@ use crate::error::Error;
 const MAX_EXTRACTED: u64 = 8 * 1024 * 1024 * 1024;
 
 /// Extract an AppImage into `work` using its embedded runtime.
-pub fn extract_appimage(source: &Path, staging: &Path, work: &Path) -> Result<(), Error> {
+pub async fn extract_appimage(source: &Path, staging: &Path, work: &Path) -> Result<(), Error> {
     let temporary = staging.join("source.AppImage");
-    fs::copy(source, &temporary)?;
-    let mut permissions = fs::metadata(&temporary)?.permissions();
+    async_fs::copy(source, &temporary).await?;
+    let mut permissions = async_fs::metadata(&temporary).await?.permissions();
     permissions.set_mode(0o755);
-    fs::set_permissions(&temporary, permissions)?;
+    async_fs::set_permissions(&temporary, permissions).await?;
 
     let output = Command::new(&temporary)
         .arg("--appimage-extract")
         .current_dir(work)
-        .output()?;
+        .output()
+        .await?;
     if !output.status.success() {
         return Err(Error::InvalidBundle(
             format!(
@@ -50,13 +55,19 @@ pub fn extract_appimage(source: &Path, staging: &Path, work: &Path) -> Result<()
             .into_boxed_str(),
         ));
     }
-    let _ = fs::remove_file(&temporary);
+    let _ = async_fs::remove_file(&temporary).await;
     Ok(())
 }
 
 /// Extract an archive bundle into `work`.
-pub fn extract_archive(kind: BundleKind, source: &Path, work: &Path) -> Result<(), Error> {
-    crate::paths::ensure_dir(work)?;
+pub async fn extract_archive(kind: BundleKind, source: &Path, work: &Path) -> Result<(), Error> {
+    crate::paths::ensure_dir(work).await?;
+    let source = source.to_path_buf();
+    let work = work.to_path_buf();
+    task::spawn_blocking(move || extract_archive_sync(kind, &source, &work)).await?
+}
+
+fn extract_archive_sync(kind: BundleKind, source: &Path, work: &Path) -> Result<(), Error> {
     let file = File::open(source)?;
     match kind {
         BundleKind::TarGz => extract_tar(flate2::read::GzDecoder::new(file), work),
@@ -226,8 +237,8 @@ mod tests {
         builder.finish().unwrap();
     }
 
-    #[test]
-    fn extracts_tar_gz_entries() {
+    #[tokio::test]
+    async fn extracts_tar_gz_entries() {
         let temp = tempfile::tempdir().unwrap();
         let archive = temp.path().join("bundle.tar.gz");
         make_tar_gz(
@@ -235,7 +246,9 @@ mod tests {
             &[("app/bin/tool", b"hello"), ("app/share/data.txt", b"data")],
         );
         let work = temp.path().join("work");
-        extract_archive(BundleKind::TarGz, &archive, &work).unwrap();
+        extract_archive(BundleKind::TarGz, &archive, &work)
+            .await
+            .unwrap();
         assert_eq!(
             fs::read_to_string(work.join("app/bin/tool")).unwrap(),
             "hello"
@@ -246,8 +259,8 @@ mod tests {
         );
     }
 
-    #[test]
-    fn extracts_zip_entries() {
+    #[tokio::test]
+    async fn extracts_zip_entries() {
         let temp = tempfile::tempdir().unwrap();
         let archive = temp.path().join("bundle.zip");
         {
@@ -259,7 +272,9 @@ mod tests {
             writer.finish().unwrap();
         }
         let work = temp.path().join("work");
-        extract_archive(BundleKind::Zip, &archive, &work).unwrap();
+        extract_archive(BundleKind::Zip, &archive, &work)
+            .await
+            .unwrap();
         assert_eq!(
             fs::read_to_string(work.join("app/bin/tool")).unwrap(),
             "hello"

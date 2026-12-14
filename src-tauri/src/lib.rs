@@ -101,7 +101,7 @@ impl HostActions for TauriHost {
         let Some(path) = path.and_then(|file| file.into_path().ok()) else {
             return Ok(None);
         };
-        let preview = desktop::icons::data_url(&path).map(Into::into);
+        let preview = desktop::icons::data_url_sync(&path).map(Into::into);
         Ok(Some(PickedIcon {
             path: path.display().to_string().into(),
             preview,
@@ -277,8 +277,6 @@ pub fn run() {
         .with_target(false)
         .try_init();
 
-    install::cleanup_staging();
-
     let launch_target = cli::launch_install_target_from_env();
     let is_standalone_installer = launch_target.is_some();
     let state = Arc::new(AppState::load(launch_target));
@@ -296,6 +294,7 @@ pub fn run() {
             });
         })
         .setup(move |app| {
+            tauri::async_runtime::spawn(install::cleanup_staging());
             if let Some(window) = app.get_webview_window("main") {
                 let theme = window.theme().unwrap_or(Theme::Light);
                 let _ = window.set_background_color(Some(background_for_theme(theme)));

@@ -3,20 +3,18 @@
 use core::hash::Hash;
 use core::ops::Range;
 use std::collections::BTreeMap;
+use std::io;
 use std::path::{
     Path,
     PathBuf,
 };
 use std::sync::Arc;
-use std::{
-    fs,
-    io,
-};
 
 use api_types::{
     Category,
     IndexSet,
 };
+use tokio::fs;
 
 /// A parsed desktop file: groups of key/value pairs.
 #[derive(Debug, Clone, Default)]
@@ -74,8 +72,8 @@ impl DesktopFile {
     }
 
     /// Read and parse a desktop file.
-    pub fn from_path(path: &Path) -> io::Result<Self> {
-        Ok(Self::parse(&fs::read_to_string(path)?))
+    pub async fn from_path(path: &Path) -> io::Result<Self> {
+        Ok(Self::parse(&fs::read_to_string(path).await?))
     }
 
     /// Value of `key` in `group`.
@@ -135,8 +133,8 @@ impl DesktopFile {
 
 impl DesktopEntry {
     /// Build an entry from a desktop file, resolving localized names.
-    pub fn from_file(path: &Path, id: Arc<str>, locale: Option<&str>) -> crate::Result<Self> {
-        let file = DesktopFile::from_path(path)?;
+    pub async fn from_file(path: &Path, id: Arc<str>, locale: Option<&str>) -> crate::Result<Self> {
+        let file = DesktopFile::from_path(path).await?;
         let entry_type = file.get("Desktop Entry", "Type");
         if entry_type.is_some_and(|kind| kind != "Application") {
             return Err(crate::Error::Desktop(
