@@ -13,6 +13,7 @@ use api_types::{
     StandardCategory,
 };
 use leptos::prelude::{
+    Get as _,
     ReadSignal,
     WriteSignal,
     expect_context,
@@ -86,6 +87,12 @@ pub fn use_locale() -> ReadSignal<Locale> {
 /// Write-only setter for updating the active [`Locale`] from Leptos context.
 pub fn use_set_locale() -> WriteSignal<Locale> {
     expect_context::<WriteSignal<Locale>>()
+}
+
+/// Derived reactive getter returning the active compile-time [`Catalog`] in O(1).
+pub fn use_translation() -> impl Fn() -> &'static Catalog + Copy + Send + Sync + 'static {
+    let locale = use_locale();
+    move || locale.get().t()
 }
 
 /// Function pointer selecting a static translated string from [`Catalog`].

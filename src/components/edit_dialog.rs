@@ -152,7 +152,7 @@ pub fn EditAppDialog(
     apps: AppsResource,
     selected_id: RwSignal<Option<Arc<str>>>,
 ) -> impl IntoView {
-    let locale = i18n::use_locale();
+    let t = i18n::use_translation();
     let form = Store::new(EditForm::default());
     let cat_menu_open = RwSignal::new(false);
     let busy = RwSignal::new(false);
@@ -258,7 +258,7 @@ pub fn EditAppDialog(
                                 }
                             >
                                 <header class="modal-header">
-                                    <h2>{move || locale.get().t().edit.title}</h2>
+                                    <h2>{move || t().edit.title}</h2>
                                     <button class="icon-button" on:click=move |_| close()>
                                         "×"
                                     </button>
@@ -266,14 +266,14 @@ pub fn EditAppDialog(
 
                                 <div class="modal-body">
                                     {move || {
-                                        let current_locale = locale.get();
+                                        let catalog = t();
                                         local_error
                                             .with(|err| {
                                                 err.as_ref()
                                                     .map(|e| {
                                                         let text = match e {
                                                             DialogError::Translated(select) => {
-                                                                Either::Left(select(current_locale.t()))
+                                                                Either::Left(select(catalog))
                                                             }
                                                             DialogError::Message(msg) => Either::Right(msg.clone()),
                                                         };
@@ -284,9 +284,7 @@ pub fn EditAppDialog(
                                     {move || {
                                         busy.get()
                                             .then(|| {
-                                                view! {
-                                                    <p class="muted">{move || locale.get().t().install.busy}</p>
-                                                }
+                                                view! { <p class="muted">{move || t().install.busy}</p> }
                                             })
                                     }} <section class="preview">
                                         <div class="preview-head">
@@ -387,7 +385,7 @@ pub fn EditAppDialog(
                                         </div>
 
                                         <dl class="form-grid">
-                                            <dt>{move || locale.get().t().install.name}</dt>
+                                            <dt>{move || t().install.name}</dt>
                                             <dd>
                                                 <input
                                                     type="text"
@@ -398,7 +396,7 @@ pub fn EditAppDialog(
                                                 />
                                             </dd>
 
-                                            <dt>{move || locale.get().t().edit.desktop_file_name}</dt>
+                                            <dt>{move || t().edit.desktop_file_name}</dt>
                                             <dd>
                                                 <div class="input-suffix">
                                                     <input
@@ -420,7 +418,7 @@ pub fn EditAppDialog(
                                                     .then(|| {
                                                         view! {
                                                             <p class="field-note muted">
-                                                                {move || locale.get().t().edit.system_entry_note}
+                                                                {move || t().edit.system_entry_note}
                                                             </p>
                                                         }
                                                     })}
@@ -447,7 +445,7 @@ pub fn EditAppDialog(
                                                                             }
                                                                         />
                                                                         <span>
-                                                                            {move || locale.get().t().edit.rename_binary} " "
+                                                                            {move || t().edit.rename_binary} " "
                                                                             <span class="mono muted">
                                                                                 "(" {Arc::clone(bin_name)} " → " {target_id} ")"
                                                                             </span>
@@ -458,7 +456,7 @@ pub fn EditAppDialog(
                                                     })}
                                             </dd>
 
-                                            <dt>{move || locale.get().t().install.version}</dt>
+                                            <dt>{move || t().install.version}</dt>
                                             <dd>
                                                 <input
                                                     type="text"
@@ -469,13 +467,11 @@ pub fn EditAppDialog(
                                                 />
                                             </dd>
 
-                                            <dt>{move || locale.get().t().install.generic_name}</dt>
+                                            <dt>{move || t().install.generic_name}</dt>
                                             <dd>
                                                 <input
                                                     type="text"
-                                                    placeholder=move || {
-                                                        locale.get().t().install.generic_name_placeholder
-                                                    }
+                                                    placeholder=move || { t().install.generic_name_placeholder }
                                                     prop:value=move || form.generic_name().get()
                                                     on:input=move |event| {
                                                         form.generic_name().set(event_target_value(&event));
@@ -483,13 +479,11 @@ pub fn EditAppDialog(
                                                 />
                                             </dd>
 
-                                            <dt>{move || locale.get().t().install.comment}</dt>
+                                            <dt>{move || t().install.comment}</dt>
                                             <dd>
                                                 <input
                                                     type="text"
-                                                    placeholder=move || {
-                                                        locale.get().t().install.comment_placeholder
-                                                    }
+                                                    placeholder=move || { t().install.comment_placeholder }
                                                     prop:value=move || form.comment().get()
                                                     on:input=move |event| {
                                                         form.comment().set(event_target_value(&event));
@@ -497,7 +491,7 @@ pub fn EditAppDialog(
                                                 />
                                             </dd>
 
-                                            <dt>{move || locale.get().t().install.icon_file}</dt>
+                                            <dt>{move || t().install.icon_file}</dt>
                                             <dd class="field-row">
                                                 <button
                                                     type="button"
@@ -518,14 +512,14 @@ pub fn EditAppDialog(
                                                         });
                                                     }
                                                 >
-                                                    {move || locale.get().t().install.choose_icon}
+                                                    {move || t().install.choose_icon}
                                                 </button>
                                                 <span class="path">
                                                     {move || {
                                                         form.icon_path()
                                                             .with(|path| {
                                                                 if path.is_empty() {
-                                                                    Either::Left(locale.get().t().install.no_file)
+                                                                    Either::Left(t().install.no_file)
                                                                 } else {
                                                                     Either::Right(path.clone())
                                                                 }
@@ -540,7 +534,7 @@ pub fn EditAppDialog(
                                                                 <button
                                                                     type="button"
                                                                     class="icon-button"
-                                                                    title=move || locale.get().t().install.clear_icon
+                                                                    title=move || t().install.clear_icon
                                                                     on:click=move |_| {
                                                                         form.icon_path().update(String::clear);
                                                                         form.icon_preview().set(None);
@@ -553,14 +547,12 @@ pub fn EditAppDialog(
                                                 }}
                                             </dd>
 
-                                            <dt>{move || locale.get().t().install.icon_name}</dt>
+                                            <dt>{move || t().install.icon_name}</dt>
                                             <dd>
                                                 <input
                                                     type="text"
                                                     spellcheck="false"
-                                                    placeholder=move || {
-                                                        locale.get().t().install.icon_name_placeholder
-                                                    }
+                                                    placeholder=move || { t().install.icon_name_placeholder }
                                                     prop:value=move || form.icon_name().get()
                                                     on:input=move |event| {
                                                         form.icon_name().set(event_target_value(&event));
@@ -568,7 +560,7 @@ pub fn EditAppDialog(
                                                 />
                                             </dd>
 
-                                            <dt>{move || locale.get().t().install.categories}</dt>
+                                            <dt>{move || t().install.categories}</dt>
                                             <dd>
                                                 <CategoryTagPicker
                                                     categories=form.categories()
@@ -577,18 +569,18 @@ pub fn EditAppDialog(
                                                 />
                                             </dd>
 
-                                            <dt>{move || locale.get().t().install.mime_types}</dt>
+                                            <dt>{move || t().install.mime_types}</dt>
                                             <dd>
                                                 <MimeTypeEditor mime_types=form.mime_types() />
                                             </dd>
 
-                                            <dt>{move || locale.get().t().install.startup_wm_class}</dt>
+                                            <dt>{move || t().install.startup_wm_class}</dt>
                                             <dd>
                                                 <input
                                                     type="text"
                                                     spellcheck="false"
                                                     placeholder=move || {
-                                                        locale.get().t().install.startup_wm_class_placeholder
+                                                        t().install.startup_wm_class_placeholder
                                                     }
                                                     prop:value=move || form.startup_wm_class().get()
                                                     on:input=move |event| {
@@ -597,7 +589,7 @@ pub fn EditAppDialog(
                                                 />
                                             </dd>
 
-                                            <dt>{move || locale.get().t().install.terminal}</dt>
+                                            <dt>{move || t().install.terminal}</dt>
                                             <dd class="check">
                                                 <input
                                                     type="checkbox"
@@ -613,7 +605,7 @@ pub fn EditAppDialog(
 
                                 <footer class="modal-actions">
                                     <button type="button" on:click=move |_| close()>
-                                        {move || locale.get().t().install.cancel}
+                                        {move || t().install.cancel}
                                     </button>
                                     <button
                                         type="button"
@@ -621,7 +613,7 @@ pub fn EditAppDialog(
                                         on:click=save
                                         disabled=move || busy.get()
                                     >
-                                        {move || locale.get().t().settings.save}
+                                        {move || t().settings.save}
                                     </button>
                                 </footer>
                             </div>

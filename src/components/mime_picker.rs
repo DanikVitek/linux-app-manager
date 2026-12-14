@@ -15,7 +15,7 @@ use crate::i18n;
 /// Tag-based editor for MIME types and URI scheme handlers (`type/subtype`).
 #[component]
 pub fn MimeTypeEditor(#[prop(into)] mime_types: Field<IndexSet<Arc<str>>>) -> impl IntoView {
-    let locale = i18n::use_locale();
+    let t = i18n::use_translation();
     let draft = RwSignal::new(String::new());
 
     let add_mime = move || {
@@ -44,7 +44,7 @@ pub fn MimeTypeEditor(#[prop(into)] mime_types: Field<IndexSet<Arc<str>>>) -> im
                             <button
                                 type="button"
                                 class="tag-remove"
-                                title=move || locale.get().t().install.remove_mime_type
+                                title=move || t().install.remove_mime_type
                                 on:click=move |_| remove_mime(&mime)
                             >
                                 "×"
@@ -59,7 +59,7 @@ pub fn MimeTypeEditor(#[prop(into)] mime_types: Field<IndexSet<Arc<str>>>) -> im
                     type="text"
                     spellcheck="false"
                     maxlength=MAX_MIME_TYPE_LEN
-                    placeholder=move || locale.get().t().install.mime_types_placeholder
+                    placeholder=move || t().install.mime_types_placeholder
                     prop:value=move || draft.get()
                     on:input=move |event| {
                         let filtered = filter_mime_typing(&event_target_value(&event));
@@ -77,7 +77,7 @@ pub fn MimeTypeEditor(#[prop(into)] mime_types: Field<IndexSet<Arc<str>>>) -> im
                     disabled=move || draft.with(|raw| sanitize_mime_type(raw).is_none())
                     on:click=move |_| add_mime()
                 >
-                    {move || locale.get().t().install.add_custom_category}
+                    {move || t().install.add_custom_category}
                 </button>
             </div>
         </div>

@@ -81,7 +81,7 @@ pub fn CategoryTagPicker(
     menu_open: RwSignal<bool>,
     known_categories: Memo<IndexSet<Category>>,
 ) -> impl IntoView {
-    let locale = i18n::use_locale();
+    let t = i18n::use_translation();
     let custom_input = RwSignal::new(String::new());
 
     let add_category = move |category: Category| {
@@ -131,11 +131,11 @@ pub fn CategoryTagPicker(
             <div class="tag-list">
                 <For each=move || categories.get() key=|&cat| cat let(cat)>
                     <span class="tag" title=cat.as_str()>
-                        <span>{move || locale.get().t().category(cat)}</span>
+                        <span>{move || t().category(cat)}</span>
                         <button
                             type="button"
                             class="tag-remove"
-                            title=move || locale.get().t().install.remove_category
+                            title=move || t().install.remove_category
                             on:click=move |_| remove_category(cat)
                         >
                             "×"
@@ -150,7 +150,7 @@ pub fn CategoryTagPicker(
                         aria-expanded=move || if menu_open.get() { "true" } else { "false" }
                         on:click=move |_| menu_open.update(|open| *open = !*open)
                     >
-                        {move || locale.get().t().install.add_category}
+                        {move || t().install.add_category}
                     </button>
 
                     <Show when=move || menu_open.get()>
@@ -163,9 +163,9 @@ pub fn CategoryTagPicker(
                                         role="option"
                                         on:click=move |_| add_category(cat)
                                     >
-                                        <span>{move || locale.get().t().category(cat)}</span>
+                                        <span>{move || t().category(cat)}</span>
                                         {move || {
-                                            let label = locale.get().t().category(cat);
+                                            let label = t().category(cat);
                                             (label != cat.as_str())
                                                 .then(|| {
                                                     view! {
@@ -182,9 +182,7 @@ pub fn CategoryTagPicker(
                                     type="text"
                                     spellcheck="false"
                                     maxlength=MAX_CATEGORY_LEN
-                                    placeholder=move || {
-                                        locale.get().t().install.custom_category_placeholder
-                                    }
+                                    placeholder=move || { t().install.custom_category_placeholder }
                                     prop:value=move || custom_input.get()
                                     on:input=move |event| {
                                         let filtered = filter_category_typing(
@@ -211,7 +209,7 @@ pub fn CategoryTagPicker(
                                     }
                                     on:click=move |_| submit_custom()
                                 >
-                                    {move || locale.get().t().install.add_custom_category}
+                                    {move || t().install.add_custom_category}
                                 </button>
                             </div>
                         </div>

@@ -36,6 +36,7 @@ pub fn SettingsPanel(
 ) -> impl IntoView {
     let locale = i18n::use_locale();
     let set_locale = i18n::use_set_locale();
+    let t = i18n::use_translation();
     let form = Store::new(SettingsForm {
         group: true,
         ..Default::default()
@@ -102,13 +103,13 @@ pub fn SettingsPanel(
 
     view! {
         <section class="panel">
-            <h2>{move || locale.get().t().settings.title}</h2>
+            <h2>{move || t().settings.title}</h2>
 
             <label class="field">
-                <span>{move || locale.get().t().settings.install_root}</span>
+                <span>{move || t().settings.install_root}</span>
                 <input
                     type="text"
-                    placeholder=move || locale.get().t().settings.install_root_hint
+                    placeholder=move || t().settings.install_root_hint
                     prop:value=move || form.root().get()
                     on:input=move |event| {
                         form.saved().set(false);
@@ -118,7 +119,7 @@ pub fn SettingsPanel(
             </label>
 
             <label class="field">
-                <span>{move || locale.get().t().settings.locale}</span>
+                <span>{move || t().settings.locale}</span>
                 <select
                     prop:value=move || locale.get().tag()
                     on:change=move |event| {
@@ -141,7 +142,7 @@ pub fn SettingsPanel(
                         form.group().set(event_target_checked(&event));
                     }
                 />
-                <span>{move || locale.get().t().settings.group_categories}</span>
+                <span>{move || t().settings.group_categories}</span>
             </label>
 
             <label class="check">
@@ -153,28 +154,26 @@ pub fn SettingsPanel(
                         form.hidden().set(event_target_checked(&event));
                     }
                 />
-                <span>{move || locale.get().t().settings.show_hidden}</span>
+                <span>{move || t().settings.show_hidden}</span>
             </label>
 
             <div class="field-row">
                 <button class="primary" on:click=save>
-                    {move || locale.get().t().settings.save}
+                    {move || t().settings.save}
                 </button>
                 {move || {
                     form.saved()
                         .get()
                         .then(|| {
-                            view! {
-                                <span class="ok">{move || locale.get().t().settings.saved}</span>
-                            }
+                            view! { <span class="ok">{move || t().settings.saved}</span> }
                         })
                 }}
             </div>
 
-            <h3>{move || locale.get().t().settings.integration}</h3>
+            <h3>{move || t().settings.integration}</h3>
             <div class="integration-card">
                 <div class="integration-head">
-                    <strong>{move || locale.get().t().settings.kde_context_menu}</strong>
+                    <strong>{move || t().settings.kde_context_menu}</strong>
                     {move || {
                         integration
                             .with(|state| {
@@ -200,15 +199,11 @@ pub fn SettingsPanel(
                                     })
                             })
                             .map(|(badge_class, label)| {
-                                view! {
-                                    <span class=badge_class>{move || label(locale.get().t())}</span>
-                                }
+                                view! { <span class=badge_class>{move || label(t())}</span> }
                             })
                     }}
                 </div>
-                <p class="muted integration-desc">
-                    {move || locale.get().t().settings.kde_context_menu_desc}
-                </p>
+                <p class="muted integration-desc">{move || t().settings.kde_context_menu_desc}</p>
                 {move || {
                     integration
                         .with(|state| {
@@ -220,7 +215,7 @@ pub fn SettingsPanel(
                         .then(|| {
                             view! {
                                 <p class="field-note muted">
-                                    {move || locale.get().t().settings.kde_system_note}
+                                    {move || t().settings.kde_system_note}
                                 </p>
                             }
                         })
@@ -245,7 +240,7 @@ pub fn SettingsPanel(
                             toggle_kde_menu(event_target_checked(&event));
                         }
                     />
-                    <span>{move || locale.get().t().settings.kde_context_menu_toggle}</span>
+                    <span>{move || t().settings.kde_context_menu_toggle}</span>
                 </label>
                 {move || {
                     integration
@@ -263,9 +258,9 @@ pub fn SettingsPanel(
                         .map(|(menu_path, exec_path)| {
                             view! {
                                 <dl class="meta integration-meta">
-                                    <dt>{move || locale.get().t().settings.kde_menu_path}</dt>
+                                    <dt>{move || t().settings.kde_menu_path}</dt>
                                     <dd class="mono">{menu_path}</dd>
-                                    <dt>{move || locale.get().t().settings.kde_exec_path}</dt>
+                                    <dt>{move || t().settings.kde_exec_path}</dt>
                                     <dd class="mono">{exec_path}</dd>
                                 </dl>
                             }
@@ -273,7 +268,7 @@ pub fn SettingsPanel(
                 }}
             </div>
 
-            <h3>{move || locale.get().t().settings.locations}</h3>
+            <h3>{move || t().settings.locations}</h3>
             <dl class="meta">
                 <For
                     each=move || {
@@ -288,7 +283,7 @@ pub fn SettingsPanel(
                     key=|location| location.kind
                     let(location)
                 >
-                    <dt>{move || locale.get().t().location(location.kind)}</dt>
+                    <dt>{move || t().location(location.kind)}</dt>
                     <dd class="mono">{location.path}</dd>
                 </For>
             </dl>

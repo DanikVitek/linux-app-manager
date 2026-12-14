@@ -111,7 +111,7 @@ fn MainApp(
     locations: LocationsResource,
     error: RwSignal<Option<String>>,
 ) -> impl IntoView {
-    let locale = i18n::use_locale();
+    let t = i18n::use_translation();
     let query = RwSignal::new(String::new());
     let debounced_query: Signal<String> = signal_debounced(query, SEARCH_DEBOUNCE_MS);
     let section = RwSignal::new(Section::Installed);
@@ -336,7 +336,7 @@ fn MainApp(
                     }
                 }
             >
-                {move || target.label(locale.get().t())}
+                {move || target.label(t())}
             </button>
         }
     };
@@ -349,8 +349,8 @@ fn MainApp(
                 <div class="brand">
                     <img class="brand-logo" src="icon.svg" alt="" width="40" height="40" />
                     <div>
-                        <h1>{move || locale.get().t().app.title}</h1>
-                        <p>{move || locale.get().t().app.subtitle}</p>
+                        <h1>{move || t().app.title}</h1>
+                        <p>{move || t().app.subtitle}</p>
                     </div>
                 </div>
 
@@ -360,14 +360,14 @@ fn MainApp(
                 </nav>
 
                 <div class="categories">
-                    <h2>{move || locale.get().t().nav.categories}</h2>
+                    <h2>{move || t().nav.categories}</h2>
                     <Show when=show_list>
                         <button
                             class="chip"
                             class:active=move || category_filter.get().is_none()
                             on:click=move |_| category_filter.set(None)
                         >
-                            {move || locale.get().t().category.all}
+                            {move || t().category.all}
                         </button>
                         <For
                             each=move || category_options.get()
@@ -383,7 +383,7 @@ fn MainApp(
                                     category_filter.set(Some(Category::Standard(category)));
                                 }
                             >
-                                {move || locale.get().t().standard_category(category)}
+                                {move || t().standard_category(category)}
                             </button>
                         </For>
                         <Show when=move || extra_category_options.with(|it| !it.is_empty())>
@@ -399,7 +399,7 @@ fn MainApp(
                                     extra_categories_open.update(|open| *open = !*open);
                                 }
                             >
-                                <span>{move || locale.get().t().category.more}</span>
+                                <span>{move || t().category.more}</span>
                                 <span class="chip-toggle-meta">
                                     <span>
                                         {move || extra_category_options.with(|it| it.len())}
@@ -435,9 +435,7 @@ fn MainApp(
                                     <input
                                         type="search"
                                         class="extra-categories-search"
-                                        placeholder=move || {
-                                            locale.get().t().category.filter_placeholder
-                                        }
+                                        placeholder=move || { t().category.filter_placeholder }
                                         prop:value=move || extra_category_query.get()
                                         on:input=move |event| {
                                             extra_category_query.set(event_target_value(&event));
@@ -469,7 +467,7 @@ fn MainApp(
                 </div>
 
                 <button class="install-button" on:click=move |_| install_open.set(true)>
-                    {move || locale.get().t().install.title}
+                    {move || t().install.title}
                 </button>
             </aside>
 
@@ -481,7 +479,7 @@ fn MainApp(
                                 view! {
                                     <input
                                         type="search"
-                                        placeholder=move || locale.get().t().search.placeholder
+                                        placeholder=move || t().search.placeholder
                                         prop:value=move || query.get()
                                         on:input=move |event| {
                                             query.set(event_target_value(&event));
@@ -489,7 +487,7 @@ fn MainApp(
                                     />
                                     <button on:click=move |_| {
                                         apps.refetch();
-                                    }>{move || locale.get().t().common.refresh}</button>
+                                    }>{move || t().common.refresh}</button>
                                 }
                             })
                     }}
@@ -515,7 +513,7 @@ fn MainApp(
                                     when=move || !grouped.with(BTreeMap::is_empty)
                                     fallback=move || {
                                         view! {
-                                            <p class="empty">{move || locale.get().t().list.empty}</p>
+                                            <p class="empty">{move || t().list.empty}</p>
                                         }
                                     }
                                 >
@@ -531,7 +529,7 @@ fn MainApp(
                                                 .map(|cat| {
                                                     view! {
                                                         <h2 class="group-title">
-                                                            {move || locale.get().t().standard_category(cat)}
+                                                            {move || t().standard_category(cat)}
                                                         </h2>
                                                     }
                                                 })}
@@ -700,7 +698,7 @@ pub fn App() -> impl IntoView {
 
 #[component]
 fn AppRow(app: Arc<AppInfo>, selected_id: RwSignal<Option<Arc<str>>>) -> impl IntoView {
-    let locale = i18n::use_locale();
+    let t = i18n::use_translation();
     let id = Arc::clone(&app.id);
     let name = Arc::clone(&app.name);
     let subtitle = app
@@ -733,9 +731,7 @@ fn AppRow(app: Arc<AppInfo>, selected_id: RwSignal<Option<Arc<str>>>) -> impl In
             <span class="app-badges">
                 {managed
                     .then(|| {
-                        view! {
-                            <span class="badge">{move || locale.get().t().details.managed}</span>
-                        }
+                        view! { <span class="badge">{move || t().details.managed}</span> }
                     })}
                 {version.map(|version| view! { <span class="badge muted">{version}</span> })}
             </span>
@@ -754,7 +750,7 @@ fn DetailsPanel(
     on_set_default: Callback<(Arc<str>, Arc<str>)>,
     edit_target: RwSignal<Option<Arc<AppInfo>>>,
 ) -> impl IntoView {
-    let locale = i18n::use_locale();
+    let t = i18n::use_translation();
     let name = Arc::clone(&app.name);
     let comment = app.comment.clone();
     let icon = app.icon.clone();
@@ -791,7 +787,7 @@ fn DetailsPanel(
     });
 
     let mime_view = if app.mime_types.is_empty() {
-        Either::Left(view! { <p class="muted">{move || locale.get().t().details.no_mime}</p> })
+        Either::Left(view! { <p class="muted">{move || t().details.no_mime}</p> })
     } else {
         Either::Right(
             app.mime_types
@@ -804,9 +800,7 @@ fn DetailsPanel(
                             {if is_default {
                                 Either::Left(
                                     view! {
-                                        <span class="badge">
-                                            {move || locale.get().t().details.is_default}
-                                        </span>
+                                        <span class="badge">{move || t().details.is_default}</span>
                                     },
                                 )
                             } else {
@@ -836,7 +830,7 @@ fn DetailsPanel(
                                                 }
                                             }
                                         >
-                                            {move || locale.get().t().details.set_default}
+                                            {move || t().details.set_default}
                                         </button>
                                     },
                                 )
@@ -862,35 +856,35 @@ fn DetailsPanel(
             {comment.map(|comment| view! { <p class="muted">{comment}</p> })}
 
             <dl class="meta">
-                <dt>{move || locale.get().t().details.source}</dt>
-                <dd>{move || locale.get().t().app_source(source)}</dd>
-                <dt>{move || locale.get().t().details.version}</dt>
+                <dt>{move || t().details.source}</dt>
+                <dd>{move || t().app_source(source)}</dd>
+                <dt>{move || t().details.version}</dt>
                 <dd>
                     {match version {
                         Some(v) => Either::Left(v),
                         None => Either::Right("–"),
                     }}
                 </dd>
-                <dt>{move || locale.get().t().details.executable}</dt>
+                <dt>{move || t().details.executable}</dt>
                 <dd class="mono">
                     {match executable {
                         Some(e) => Either::Left(e),
                         None => Either::Right("–"),
                     }}
                 </dd>
-                <dt>{move || locale.get().t().details.desktop_file}</dt>
+                <dt>{move || t().details.desktop_file}</dt>
                 <dd class="mono">
                     {match desktop_file {
                         Some(p) => Either::Left(p),
                         None => Either::Right("–"),
                     }}
                 </dd>
-                <dt>{move || locale.get().t().details.categories}</dt>
+                <dt>{move || t().details.categories}</dt>
                 <dd>{categories}</dd>
             </dl>
 
             <div class="mime-list">
-                <h3>{move || locale.get().t().details.mime}</h3>
+                <h3>{move || t().details.mime}</h3>
                 {mime_view}
             </div>
 
@@ -902,7 +896,7 @@ fn DetailsPanel(
                         move |_| edit_target.set(Some(Arc::clone(&app)))
                     }
                 >
-                    {move || locale.get().t().details.edit}
+                    {move || t().details.edit}
                 </button>
                 {mismatched_bin
                     .map(|arrow| {
@@ -915,7 +909,7 @@ fn DetailsPanel(
                                     move |_| on_rename_binary.run(Arc::clone(&id))
                                 }
                             >
-                                {move || locale.get().t().details.rename_binary}
+                                {move || t().details.rename_binary}
                             </button>
                         }
                     })}
@@ -927,7 +921,7 @@ fn DetailsPanel(
                                 disabled=move || is_busy.get()
                                 on:click=move |_| on_uninstall.run(Arc::clone(&app.id))
                             >
-                                {move || locale.get().t().details.uninstall}
+                                {move || t().details.uninstall}
                             </button>
                         }
                     })}

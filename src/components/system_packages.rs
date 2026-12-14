@@ -13,7 +13,7 @@ use crate::server_fns::{
 /// Lists packages installed by the system package managers.
 #[component]
 pub fn SystemPackages(set_error: WriteSignal<Option<String>>) -> impl IntoView {
-    let locale = i18n::use_locale();
+    let t = i18n::use_translation();
     let query = RwSignal::new(String::new());
     let submitted_query = RwSignal::new(Option::<String>::None);
     let packages = Resource::new(
@@ -36,27 +36,27 @@ pub fn SystemPackages(set_error: WriteSignal<Option<String>>) -> impl IntoView {
 
     view! {
         <section class="panel">
-            <h2>{move || locale.get().t().system.title}</h2>
-            <p class="muted">{move || locale.get().t().system.note}</p>
+            <h2>{move || t().system.title}</h2>
+            <p class="muted">{move || t().system.note}</p>
             <form class="field-row" on:submit=search>
                 <input
                     type="search"
-                    placeholder=move || locale.get().t().search.system_placeholder
+                    placeholder=move || t().search.system_placeholder
                     prop:value=move || query.get()
                     on:input=move |event| query.set(event_target_value(&event))
                 />
-                <button type="submit">{move || locale.get().t().system.search}</button>
+                <button type="submit">{move || t().system.search}</button>
             </form>
 
             <Suspense fallback=move || {
-                view! { <p class="muted">{move || locale.get().t().common.loading}</p> }
+                view! { <p class="muted">{move || t().common.loading}</p> }
             }>
                 <Show
                     when=move || {
                         packages.with(|state| matches!(state, Some(Ok(found)) if !found.is_empty()))
                     }
                     fallback=move || {
-                        view! { <p class="empty">{move || locale.get().t().system.empty}</p> }
+                        view! { <p class="empty">{move || t().system.empty}</p> }
                     }
                 >
                     <div class="package-list">
