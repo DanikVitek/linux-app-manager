@@ -9,7 +9,8 @@
     "leptos_macro": [
       // optional:
       // "component",
-      "server"
+
+      // "server"
     ],
   },
   "emmet.includeLanguages": {

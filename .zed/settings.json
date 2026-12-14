@@ -24,7 +24,8 @@
             "leptos_macro": [
               // Optional:
               // "component",
-              "server"
+
+              // "server"
             ],
           },
         },
