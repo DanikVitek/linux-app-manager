@@ -755,8 +755,6 @@ fn DetailsPanel(
     edit_target: RwSignal<Option<Arc<AppInfo>>>,
 ) -> impl IntoView {
     let locale = i18n::use_locale();
-    let app_for_edit = Arc::clone(&app);
-    let id = Arc::clone(&app.id);
     let name = Arc::clone(&app.name);
     let comment = app.comment.clone();
     let icon = app.icon.clone();
@@ -783,15 +781,14 @@ fn DetailsPanel(
             app.bin_link
                 .as_deref()
                 .and_then(|path| path.rsplit('/').next())
-                .filter(|bin_name| !bin_name.is_empty() && *bin_name != id.as_ref())
-                .map(|bin_name| format!("{bin_name} → {id}"))
+                .filter(|&bin_name| !bin_name.is_empty() && bin_name != app.id.as_ref())
+                .map(|bin_name| format!("{bin_name} → {}", app.id))
         })
         .flatten();
-    let busy_id = Arc::clone(&id);
-    let is_busy =
-        Memo::new(move |_| busy_app.with(|active| active.as_deref() == Some(busy_id.as_ref())));
-    let uninstall_id = Arc::clone(&id);
-    let rename_bin_id = Arc::clone(&id);
+    let is_busy = Memo::new({
+        let id = Arc::clone(&app.id);
+        move |_| busy_app.with(|active| active.as_deref() == Some(id.as_ref()))
+    });
 
     let mime_view = if app.mime_types.is_empty() {
         Either::Left(view! { <p class="muted">{move || locale.get().t().details.no_mime}</p> })
@@ -801,10 +798,9 @@ fn DetailsPanel(
                 .iter()
                 .map(|mime| {
                     let is_default = app.default_mime_types.contains(mime.as_ref());
-                    let label = Arc::clone(mime);
                     view! {
                         <div class="mime-row">
-                            <span class="mono">{label}</span>
+                            <span class="mono">{Arc::clone(mime)}</span>
                             {if is_default {
                                 Either::Left(
                                     view! {
@@ -814,27 +810,30 @@ fn DetailsPanel(
                                     },
                                 )
                             } else {
-                                let handler_id = Arc::clone(&id);
-                                let handler_mime = Arc::clone(mime);
-                                let busy_id = Arc::clone(&id);
-                                let busy_mime = Arc::clone(mime);
                                 Either::Right(
                                     view! {
                                         <button
-                                            disabled=move || {
-                                                setting_mime
-                                                    .with(|active| {
-                                                        active
-                                                            .as_ref()
-                                                            .is_some_and(|(active_id, active_mime)| {
-                                                                active_id.as_ref() == busy_id.as_ref()
-                                                                    && active_mime.as_ref() == busy_mime.as_ref()
-                                                            })
-                                                    })
+                                            disabled={
+                                                let id = Arc::clone(&app.id);
+                                                let mime = Arc::clone(mime);
+                                                move || {
+                                                    setting_mime
+                                                        .with(|active| {
+                                                            active
+                                                                .as_ref()
+                                                                .is_some_and(|(active_id, active_mime)| {
+                                                                    active_id.as_ref() == id.as_ref()
+                                                                        && active_mime.as_ref() == mime.as_ref()
+                                                                })
+                                                        })
+                                                }
                                             }
-                                            on:click=move |_| {
-                                                on_set_default
-                                                    .run((Arc::clone(&handler_id), Arc::clone(&handler_mime)));
+                                            on:click={
+                                                let id = Arc::clone(&app.id);
+                                                let mime = Arc::clone(mime);
+                                                move |_| {
+                                                    on_set_default.run((Arc::clone(&id), Arc::clone(&mime)));
+                                                }
                                             }
                                         >
                                             {move || locale.get().t().details.set_default}
@@ -898,7 +897,10 @@ fn DetailsPanel(
             <div class="details-actions">
                 <button
                     disabled=move || is_busy.get()
-                    on:click=move |_| edit_target.set(Some(Arc::clone(&app_for_edit)))
+                    on:click={
+                        let app = Arc::clone(&app);
+                        move |_| edit_target.set(Some(Arc::clone(&app)))
+                    }
                 >
                     {move || locale.get().t().details.edit}
                 </button>
@@ -908,19 +910,22 @@ fn DetailsPanel(
                             <button
                                 title=arrow
                                 disabled=move || is_busy.get()
-                                on:click=move |_| on_rename_binary.run(Arc::clone(&rename_bin_id))
+                                on:click={
+                                    let id = Arc::clone(&app.id);
+                                    move |_| on_rename_binary.run(Arc::clone(&id))
+                                }
                             >
                                 {move || locale.get().t().details.rename_binary}
                             </button>
                         }
                     })}
                 {managed
-                    .then(|| {
+                    .then(move || {
                         view! {
                             <button
                                 class="danger"
                                 disabled=move || is_busy.get()
-                                on:click=move |_| on_uninstall.run(Arc::clone(&uninstall_id))
+                                on:click=move |_| on_uninstall.run(Arc::clone(&app.id))
                             >
                                 {move || locale.get().t().details.uninstall}
                             </button>

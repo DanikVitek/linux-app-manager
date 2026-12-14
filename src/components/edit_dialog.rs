@@ -239,7 +239,6 @@ pub fn EditAppDialog(
             target
                 .get()
                 .map(|app| {
-                    let existing_icon = app.icon.clone();
                     let can_rename = app.can_rename;
                     let managed = app.managed;
                     let current_bin_name = app
@@ -248,10 +247,6 @@ pub fn EditAppDialog(
                         .and_then(|path| path.rsplit('/').next())
                         .filter(|name| !name.is_empty())
                         .map(Arc::<str>::from);
-                    let fallback_name = Arc::clone(&app.name);
-                    let fallback_icon_name = Arc::clone(&app.name);
-                    let original_id = Arc::clone(&app.id);
-                    let original_id_for_bin = Arc::clone(&app.id);
 
                     view! {
                         <div class="modal-backdrop" on:click=move |_| close()>
@@ -296,31 +291,34 @@ pub fn EditAppDialog(
                                     }} <section class="preview">
                                         <div class="preview-head">
                                             <span class="preview-icon-box">
-                                                {move || {
-                                                    let icon = form
-                                                        .icon_preview()
-                                                        .get()
-                                                        .or_else(|| existing_icon.clone());
-                                                    match icon {
-                                                        Some(src) => {
-                                                            Either::Left(
-                                                                view! { <img class="preview-icon" src=src alt="" /> },
-                                                            )
-                                                        }
-                                                        None => {
-                                                            let initials = form
-                                                                .name()
-                                                                .with(|name| {
-                                                                    let trimmed = name.trim();
-                                                                    if trimmed.is_empty() {
-                                                                        format::initials(&fallback_icon_name)
-                                                                    } else {
-                                                                        format::initials(trimmed)
-                                                                    }
-                                                                });
-                                                            Either::Right(
-                                                                view! { <span class="icon-placeholder">{initials}</span> },
-                                                            )
+                                                {{
+                                                    let app = Arc::clone(&app);
+                                                    move || {
+                                                        let icon = form
+                                                            .icon_preview()
+                                                            .get()
+                                                            .or_else(|| app.icon.clone());
+                                                        match icon {
+                                                            Some(src) => {
+                                                                Either::Left(
+                                                                    view! { <img class="preview-icon" src=src alt="" /> },
+                                                                )
+                                                            }
+                                                            None => {
+                                                                let initials = form
+                                                                    .name()
+                                                                    .with(|name| {
+                                                                        let trimmed = name.trim();
+                                                                        if trimmed.is_empty() {
+                                                                            format::initials(&app.name)
+                                                                        } else {
+                                                                            format::initials(trimmed)
+                                                                        }
+                                                                    });
+                                                                Either::Right(
+                                                                    view! { <span class="icon-placeholder">{initials}</span> },
+                                                                )
+                                                            }
                                                         }
                                                     }
                                                 }}
@@ -328,16 +326,19 @@ pub fn EditAppDialog(
                                             <div class="preview-summary">
                                                 <div class="preview-title-row">
                                                     <strong>
-                                                        {move || {
-                                                            form.name()
-                                                                .with(|name| {
-                                                                    let trimmed = name.trim();
-                                                                    if trimmed.is_empty() {
-                                                                        Either::Left(Arc::clone(&fallback_name))
-                                                                    } else {
-                                                                        Either::Right(trimmed.to_owned())
-                                                                    }
-                                                                })
+                                                        {{
+                                                            let app = Arc::clone(&app);
+                                                            move || {
+                                                                form.name()
+                                                                    .with(|name| {
+                                                                        let trimmed = name.trim();
+                                                                        if trimmed.is_empty() {
+                                                                            Either::Left(Arc::clone(&app.name))
+                                                                        } else {
+                                                                            Either::Right(trimmed.to_owned())
+                                                                        }
+                                                                    })
+                                                            }
                                                         }}
                                                     </strong>
                                                     {move || {
@@ -351,15 +352,16 @@ pub fn EditAppDialog(
                                                             })
                                                     }}
                                                     <span class="badge muted mono">
-                                                        {move || {
-                                                            form.desktop_id()
-                                                                .with(|desktop_id| {
-                                                                    match sanitize_desktop_id(desktop_id) {
-                                                                        Some(id) => format!("{id}.desktop"),
-                                                                        None => format!("{original_id}.desktop"),
-                                                                    }
-                                                                })
-                                                        }}
+                                                        {{
+                                                            let app = Arc::clone(&app);
+                                                            move || {
+                                                                form.desktop_id()
+                                                                    .with(|desktop_id| {
+                                                                        sanitize_desktop_id(desktop_id)
+                                                                            .unwrap_or_else(|| Arc::clone(&app.id))
+                                                                    })
+                                                            }
+                                                        }} ".desktop"
                                                     </span>
                                                 </div>
                                                 {move || {
@@ -423,39 +425,36 @@ pub fn EditAppDialog(
                                                         }
                                                     })}
                                                 {managed
-                                                    .then(|| {
-                                                        let current_bin_name = current_bin_name.clone();
-                                                        let original_id_for_bin = Arc::clone(&original_id_for_bin);
-                                                        move || {
-                                                            let bin_name = current_bin_name.as_deref()?;
-                                                            let target_id = form
-                                                                .desktop_id()
-                                                                .with(|desktop_id| {
-                                                                    sanitize_desktop_id(desktop_id)
-                                                                        .unwrap_or_else(|| Arc::clone(&original_id_for_bin))
-                                                                });
-                                                            let differs = bin_name != target_id.as_ref();
-                                                            let checked = form.rename_binary().get();
-                                                            (differs || checked)
-                                                                .then(|| {
-                                                                    let arrow = format!("({bin_name} → {target_id})");
-                                                                    view! {
-                                                                        <label class="field-check">
-                                                                            <input
-                                                                                type="checkbox"
-                                                                                prop:checked=move || form.rename_binary().get()
-                                                                                on:change=move |event| {
-                                                                                    form.rename_binary().set(event_target_checked(&event));
-                                                                                }
-                                                                            />
-                                                                            <span>
-                                                                                {move || locale.get().t().edit.rename_binary} " "
-                                                                                <span class="mono muted">{arrow}</span>
+                                                    .then_some(move || {
+                                                        let bin_name = current_bin_name.as_ref()?;
+                                                        let target_id = form
+                                                            .desktop_id()
+                                                            .with(|desktop_id| {
+                                                                sanitize_desktop_id(desktop_id)
+                                                                    .unwrap_or_else(|| Arc::clone(&app.id))
+                                                            });
+                                                        let differs = bin_name.as_ref() != target_id.as_ref();
+                                                        let checked = form.rename_binary().get();
+                                                        (differs || checked)
+                                                            .then(|| {
+                                                                view! {
+                                                                    <label class="field-check">
+                                                                        <input
+                                                                            type="checkbox"
+                                                                            prop:checked=move || form.rename_binary().get()
+                                                                            on:change=move |event| {
+                                                                                form.rename_binary().set(event_target_checked(&event));
+                                                                            }
+                                                                        />
+                                                                        <span>
+                                                                            {move || locale.get().t().edit.rename_binary} " "
+                                                                            <span class="mono muted">
+                                                                                "(" {Arc::clone(bin_name)} " → " {target_id} ")"
                                                                             </span>
-                                                                        </label>
-                                                                    }
-                                                                })
-                                                        }
+                                                                        </span>
+                                                                    </label>
+                                                                }
+                                                            })
                                                     })}
                                             </dd>
 

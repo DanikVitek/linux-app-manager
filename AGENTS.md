@@ -42,6 +42,7 @@ Desktop application for managing Linux applications (AppImages, archive bundles,
   - Keep ambiguous or generic `std`/`core` types qualified with a 1-segment path (e.g. `cmp::Ordering`, `atomic::Ordering`, `io::Error`, `io::ErrorKind`, `io::Result`, `fmt::Result`).
 - **Types, categories & reducing cloning**:
   - Minimize cloning across backend and frontend: move owned values, borrow `&str`/`&[T]`, and use `String::from(box_str)` (zero-copy) instead of `.to_string()` when converting an owned `Box<str>` to `String`.
+  - When a clone is genuinely needed to move into a closure, use name-shadowing scoped clones (`{ let x = Arc::clone(&x); move || ... }`) rather than inventing renamed bindings (`x_for_...`, `x_clone`), and never clone when moving or borrowing suffices.
   - Prefer `Arc<str>` for shared or UI-rendered immutable IPC strings in `api-types` (native zero-copy `Render`/`AttributeValue`/`IntoProperty` in Leptos and O(1) cloning in caches/closures), and `Box<str>` for owned unshared strings.
   - Represent standard Freedesktop main categories with the `StandardCategory` enum (variants ordered alphabetically with `Other` last so `Ord` matches UI order) and arbitrary `.desktop` categories with `Category` (`Standard(StandardCategory) | Extra(Ustr)` backed by `ustr` string interning, making `Category` `Copy` with `'static` `&str` access).
   - Store categories in `IndexSet<StandardCategory>` / `IndexSet<Category>` and MIME types in `IndexSet<Arc<str>>` (`IndexSet` re-exported from `api-types`) so equality is order-independent and duplicates are impossible while preserving UI insertion order (`insert` + `shift_remove`).
@@ -83,6 +84,7 @@ Desktop application for managing Linux applications (AppImages, archive bundles,
   - Use `reactive_stores::Store` (`#[derive(Store)]`) and `Field<T>` for multi-field reactive forms (`EditForm`, `InstallForm`, `SettingsForm`) so updates to one field only notify subscribers of that field.
   - Use `signal_debounced` (`leptos-use-signal-debounce-throttle`) for live search/filter inputs (`query`, `extra_category_query`) to avoid rebuilding filtered/grouped lists on every keystroke.
   - Replace `.into_any()` with `leptos::either::{Either, EitherOf3, ..., either}` for conditional and multi-branch views.
+  - Avoid `format!` allocations when constructing Leptos `view!` children; render static string literals alongside interpolated values directly.
 - **Forms & controls**:
   - Keep install/edit preview and editable properties unified.
   - Categories use a tag picker dropdown (standard + known categories, with a sanitized custom category input at the bottom).

@@ -39,22 +39,17 @@ pub fn MimeTypeEditor(#[prop(into)] mime_types: Field<IndexSet<Arc<str>>>) -> im
             <Show when=move || !mime_types.with(IndexSet::is_empty)>
                 <div class="tag-list">
                     <For each=move || mime_types.get() key=Arc::clone let(mime)>
-                        {
-                            let to_remove = Arc::clone(&mime);
-                            view! {
-                                <span class="tag mono">
-                                    <span>{mime}</span>
-                                    <button
-                                        type="button"
-                                        class="tag-remove"
-                                        title=move || locale.get().t().install.remove_mime_type
-                                        on:click=move |_| remove_mime(&to_remove)
-                                    >
-                                        "×"
-                                    </button>
-                                </span>
-                            }
-                        }
+                        <span class="tag mono">
+                            <span>{Arc::clone(&mime)}</span>
+                            <button
+                                type="button"
+                                class="tag-remove"
+                                title=move || locale.get().t().install.remove_mime_type
+                                on:click=move |_| remove_mime(&mime)
+                            >
+                                "×"
+                            </button>
+                        </span>
                     </For>
                 </div>
             </Show>

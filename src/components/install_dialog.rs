@@ -533,8 +533,6 @@ pub fn InstallDialog(
 fn InstallComplete(app: Arc<AppInfo>) -> impl IntoView {
     let locale = i18n::use_locale();
     let icon = app.icon.clone();
-    let name = Arc::clone(&app.name);
-    let summary_name = Arc::clone(&app.name);
     let version = app.version.clone();
     let id = Arc::clone(&app.id);
     let desktop_file = app.desktop_file.clone();
@@ -550,7 +548,9 @@ fn InstallComplete(app: Arc<AppInfo>) -> impl IntoView {
                         None => {
                             Either::Right(
                                 view! {
-                                    <span class="icon-placeholder">{format::initials(&name)}</span>
+                                    <span class="icon-placeholder">
+                                        {format::initials(&app.name)}
+                                    </span>
                                 },
                             )
                         }
@@ -563,11 +563,11 @@ fn InstallComplete(app: Arc<AppInfo>) -> impl IntoView {
                         </span>
                     </div>
                     <div class="preview-title-row">
-                        <strong>{name}</strong>
+                        <strong>{Arc::clone(&app.name)}</strong>
                         {version.map(|ver| view! { <span class="badge muted">{ver}</span> })}
                     </div>
                     <p class="muted">
-                        <strong>{summary_name}</strong>
+                        <strong>{Arc::clone(&app.name)}</strong>
                         " "
                         {move || locale.get().t().install.complete_summary}
                     </p>
@@ -600,11 +600,9 @@ fn PreviewForm(
     set_local_error: WriteSignal<Option<DialogError>>,
 ) -> impl IntoView {
     let locale = i18n::use_locale();
-    let bundled_icon = preview.icon.clone();
     let desktop_file = preview.desktop_file.clone();
     let kind = preview.kind;
     let payload_size = preview.payload_size;
-    let warnings = preview.warnings.clone();
 
     let suggested_label = preview.suggested_update_target.as_ref().map(|target| {
         managed_apps.with_untracked(|apps| {
@@ -624,39 +622,35 @@ fn PreviewForm(
     }
     executables.extend(preview.executable_candidates.iter().map(Arc::clone));
 
-    let head_name = Arc::clone(&preview.name);
-    let head_version = preview.version.clone();
-    let head_comment = preview.comment.clone();
-    let head_generic_name = preview.generic_name.clone();
-    let head_icon_name = Arc::clone(&preview.name);
-
-    let name_placeholder = Arc::clone(&preview.name);
-    let version_placeholder = preview.version.clone();
-
     view! {
         <section class="preview">
             <div class="preview-head">
                 <span class="preview-icon-box">
-                    {move || {
-                        let icon = form.icon_preview().get().or_else(|| bundled_icon.clone());
-                        match icon {
-                            Some(src) => {
-                                Either::Left(view! { <img class="preview-icon" src=src alt="" /> })
-                            }
-                            None => {
-                                let initials = form
-                                    .name()
-                                    .with(|name| {
-                                        let trimmed = name.trim();
-                                        if trimmed.is_empty() {
-                                            format::initials(&head_icon_name)
-                                        } else {
-                                            format::initials(trimmed)
-                                        }
-                                    });
-                                Either::Right(
-                                    view! { <span class="icon-placeholder">{initials}</span> },
-                                )
+                    {{
+                        let preview = Arc::clone(&preview);
+                        move || {
+                            let icon = form.icon_preview().get().or_else(|| preview.icon.clone());
+                            match icon {
+                                Some(src) => {
+                                    Either::Left(
+                                        view! { <img class="preview-icon" src=src alt="" /> },
+                                    )
+                                }
+                                None => {
+                                    let initials = form
+                                        .name()
+                                        .with(|name| {
+                                            let trimmed = name.trim();
+                                            if trimmed.is_empty() {
+                                                format::initials(&preview.name)
+                                            } else {
+                                                format::initials(trimmed)
+                                            }
+                                        });
+                                    Either::Right(
+                                        view! { <span class="icon-placeholder">{initials}</span> },
+                                    )
+                                }
                             }
                         }
                     }}
@@ -664,55 +658,65 @@ fn PreviewForm(
                 <div class="preview-summary">
                     <div class="preview-title-row">
                         <strong>
-                            {move || {
-                                form.name()
-                                    .with(|name| {
-                                        let trimmed = name.trim();
-                                        if trimmed.is_empty() {
-                                            Either::Left(Arc::clone(&head_name))
-                                        } else {
-                                            Either::Right(trimmed.to_owned())
-                                        }
-                                    })
+                            {{
+                                let preview = Arc::clone(&preview);
+                                move || {
+                                    form.name()
+                                        .with(|name| {
+                                            let trimmed = name.trim();
+                                            if trimmed.is_empty() {
+                                                Either::Left(Arc::clone(&preview.name))
+                                            } else {
+                                                Either::Right(trimmed.to_owned())
+                                            }
+                                        })
+                                }
                             }}
                         </strong>
-                        {move || {
-                            form.version()
-                                .with(|version| {
-                                    let trimmed = version.trim();
-                                    if trimmed.is_empty() {
-                                        head_version.clone().map(Either::Left)
-                                    } else {
-                                        Some(Either::Right(trimmed.to_owned()))
-                                    }
-                                })
-                                .map(|v| view! { <span class="badge muted">{v}</span> })
+                        {{
+                            let preview = Arc::clone(&preview);
+                            move || {
+                                form.version()
+                                    .with(|version| {
+                                        let trimmed = version.trim();
+                                        if trimmed.is_empty() {
+                                            preview.version.clone().map(Either::Left)
+                                        } else {
+                                            Some(Either::Right(trimmed.to_owned()))
+                                        }
+                                    })
+                                    .map(|v| view! { <span class="badge muted">{v}</span> })
+                            }
                         }}
                         <span class="badge muted">{kind_label(kind)}</span>
                         <span class="badge muted">{format::bytes(payload_size)}</span>
                     </div>
-                    {move || {
-                        let subtitle = form
-                            .comment()
-                            .with(|comment| {
-                                let trimmed = comment.trim();
-                                (!trimmed.is_empty()).then(|| Either::Right(trimmed.to_owned()))
-                            })
-                            .or_else(|| {
-                                form.generic_name()
-                                    .with(|generic| {
-                                        let trimmed = generic.trim();
-                                        (!trimmed.is_empty())
-                                            .then(|| Either::Right(trimmed.to_owned()))
-                                    })
-                            })
-                            .or_else(|| {
-                                head_comment
-                                    .clone()
-                                    .or_else(|| head_generic_name.clone())
-                                    .map(Either::Left)
-                            });
-                        subtitle.map(|text| view! { <p class="muted">{text}</p> })
+                    {{
+                        let preview = Arc::clone(&preview);
+                        move || {
+                            let subtitle = form
+                                .comment()
+                                .with(|comment| {
+                                    let trimmed = comment.trim();
+                                    (!trimmed.is_empty()).then(|| Either::Right(trimmed.to_owned()))
+                                })
+                                .or_else(|| {
+                                    form.generic_name()
+                                        .with(|generic| {
+                                            let trimmed = generic.trim();
+                                            (!trimmed.is_empty())
+                                                .then(|| Either::Right(trimmed.to_owned()))
+                                        })
+                                })
+                                .or_else(|| {
+                                    preview
+                                        .comment
+                                        .clone()
+                                        .or_else(|| preview.generic_name.clone())
+                                        .map(Either::Left)
+                                });
+                            subtitle.map(|text| view! { <p class="muted">{text}</p> })
+                        }
                     }}
                 </div>
             </div>
@@ -727,15 +731,16 @@ fn PreviewForm(
                     }
                 })}
 
-            {(!warnings.is_empty())
+            {(!preview.warnings.is_empty())
                 .then(|| {
                     view! {
                         <div class="warnings">
                             <h4>{move || locale.get().t().install.warnings}</h4>
                             <ul>
-                                {warnings
-                                    .into_iter()
-                                    .map(|warning| view! { <li>{warning}</li> })
+                                {preview
+                                    .warnings
+                                    .iter()
+                                    .map(|warning| view! { <li>{Arc::clone(warning)}</li> })
                                     .collect_view()}
                             </ul>
                         </div>
@@ -760,7 +765,7 @@ fn PreviewForm(
                 <dd>
                     <input
                         type="text"
-                        placeholder=name_placeholder
+                        placeholder=Arc::clone(&preview.name)
                         prop:value=move || form.name().get()
                         on:input=move |event| {
                             form.name().set(event_target_value(&event));
@@ -772,7 +777,7 @@ fn PreviewForm(
                 <dd>
                     <input
                         type="text"
-                        placeholder=version_placeholder
+                        placeholder=preview.version.clone()
                         prop:value=move || form.version().get()
                         on:input=move |event| {
                             form.version().set(event_target_value(&event));
@@ -815,8 +820,7 @@ fn PreviewForm(
                         {executables
                             .into_iter()
                             .map(|candidate| {
-                                let label = Arc::clone(&candidate);
-                                view! { <option value=candidate>{label}</option> }
+                                view! { <option value=candidate>{Arc::clone(&candidate)}</option> }
                             })
                             .collect_view()}
                     </select>
