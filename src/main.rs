@@ -1,4 +1,4 @@
-#[cfg(any(feature = "csr", feature = "hydrate"))]
+#[cfg(all(target_arch = "wasm32", any(feature = "csr", feature = "hydrate")))]
 fn main() {
     use linux_app_manager_ui::App;
 
@@ -11,5 +11,5 @@ fn main() {
     leptos::mount::mount_to_body(App);
 }
 
-#[cfg(not(any(feature = "csr", feature = "hydrate")))]
+#[cfg(not(all(target_arch = "wasm32", any(feature = "csr", feature = "hydrate"))))]
 fn main() {}
