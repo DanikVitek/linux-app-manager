@@ -189,6 +189,7 @@ pub struct AppStrings {
 }
 
 pub struct NavStrings {
+    pub menu: &'static str,
     pub installed: &'static str,
     pub managed: &'static str,
     pub system: &'static str,

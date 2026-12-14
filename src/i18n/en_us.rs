@@ -23,6 +23,7 @@ pub(super) const CATALOG: Catalog = Catalog {
         subtitle: "Applications, AppImages and archives in one place",
     },
     nav: NavStrings {
+        menu: "Menu",
         installed: "Installed",
         managed: "Managed",
         system: "System packages",

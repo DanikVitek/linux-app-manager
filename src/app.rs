@@ -122,6 +122,7 @@ fn MainApp(
     let debounced_extra_query: Signal<String> =
         signal_debounced(extra_category_query, SEARCH_DEBOUNCE_MS);
     let install_open = RwSignal::new(false);
+    let sidebar_open = RwSignal::new(false);
     let edit_target = RwSignal::new(Option::<Arc<AppInfo>>::None);
     let busy_app = RwSignal::new(Option::<Arc<str>>::None);
     let setting_mime = RwSignal::new(Option::<(Arc<str>, Arc<str>)>::None);
@@ -331,6 +332,7 @@ fn MainApp(
                 class:active=move || section.get() == target
                 on:click=move |_| {
                     section.set(target);
+                    sidebar_open.set(false);
                     if matches!(target, Section::Installed | Section::Managed) {
                         apps.refetch();
                     }
@@ -345,13 +347,26 @@ fn MainApp(
 
     view! {
         <div class="shell">
-            <aside class="sidebar">
+            <Show when=move || sidebar_open.get()>
+                <div class="sidebar-backdrop" on:click=move |_| sidebar_open.set(false) />
+            </Show>
+
+            <aside class="sidebar" class:open=move || sidebar_open.get()>
                 <div class="brand">
                     <img class="brand-logo" src="icon.svg" alt="" width="40" height="40" />
                     <div>
                         <h1>{move || t().app.title}</h1>
                         <p>{move || t().app.subtitle}</p>
                     </div>
+                    <button
+                        type="button"
+                        class="icon-button sidebar-close"
+                        title=move || t().common.close
+                        aria-label=move || t().common.close
+                        on:click=move |_| sidebar_open.set(false)
+                    >
+                        "×"
+                    </button>
                 </div>
 
                 <nav class="nav">
@@ -365,7 +380,10 @@ fn MainApp(
                         <button
                             class="chip"
                             class:active=move || category_filter.get().is_none()
-                            on:click=move |_| category_filter.set(None)
+                            on:click=move |_| {
+                                category_filter.set(None);
+                                sidebar_open.set(false);
+                            }
                         >
                             {move || t().category.all}
                         </button>
@@ -381,6 +399,7 @@ fn MainApp(
                                 }
                                 on:click=move |_| {
                                     category_filter.set(Some(Category::Standard(category)));
+                                    sidebar_open.set(false);
                                 }
                             >
                                 {move || t().standard_category(category)}
@@ -454,6 +473,7 @@ fn MainApp(
                                                 }
                                                 on:click=move |_| {
                                                     category_filter.set(Some(Category::Extra(category)));
+                                                    sidebar_open.set(false);
                                                 }
                                             >
                                                 {category.as_str()}
@@ -466,97 +486,124 @@ fn MainApp(
                     </Show>
                 </div>
 
-                <button class="install-button" on:click=move |_| install_open.set(true)>
+                <button
+                    class="install-button"
+                    on:click=move |_| {
+                        sidebar_open.set(false);
+                        install_open.set(true);
+                    }
+                >
                     {move || t().install.title}
                 </button>
             </aside>
 
             <main class="content">
-                <header class="toolbar">
+                <div class="content-main">
+                    <header class="toolbar" class:toolbar-mobile-only=move || !show_list()>
+                        <button
+                            type="button"
+                            class="sidebar-toggle"
+                            title=move || t().nav.menu
+                            aria-label=move || t().nav.menu
+                            aria-expanded=move || if sidebar_open.get() { "true" } else { "false" }
+                            on:click=move |_| sidebar_open.update(|open| *open = !*open)
+                        >
+                            "☰"
+                        </button>
+                        {move || {
+                            if show_list() {
+                                Either::Left(
+                                    view! {
+                                        <input
+                                            type="search"
+                                            placeholder=move || t().search.placeholder
+                                            prop:value=move || query.get()
+                                            on:input=move |event| {
+                                                query.set(event_target_value(&event));
+                                            }
+                                        />
+                                        <button on:click=move |_| {
+                                            apps.refetch();
+                                        }>{move || t().common.refresh}</button>
+                                    },
+                                )
+                            } else {
+                                Either::Right(
+                                    view! {
+                                        <span class="toolbar-section-title">
+                                            {move || section.get().label(t())}
+                                        </span>
+                                    },
+                                )
+                            }
+                        }}
+                    </header>
                     {move || {
-                        show_list()
-                            .then(|| {
-                                view! {
-                                    <input
-                                        type="search"
-                                        placeholder=move || t().search.placeholder
-                                        prop:value=move || query.get()
-                                        on:input=move |event| {
-                                            query.set(event_target_value(&event));
+                        either!(
+                            active_view.get(),
+                            ActiveView::Settings => view! {
+                                <SettingsPanel
+                                    settings=settings
+                                    locations=locations
+                                    on_saved=on_settings_saved
+                                    set_error=error.write_only()
+                                />
+                            },
+                            ActiveView::System => view! {
+                                <SystemPackages set_error=error.write_only() />
+                            },
+                            ActiveView::List => view! {
+                                <div class="app-groups">
+                                    <Show
+                                        when=move || !grouped.with(BTreeMap::is_empty)
+                                        fallback=move || {
+                                            view! {
+                                                <p class="empty">{move || t().list.empty}</p>
+                                            }
                                         }
-                                    />
-                                    <button on:click=move |_| {
-                                        apps.refetch();
-                                    }>{move || t().common.refresh}</button>
-                                }
-                            })
-                    }}
-                </header>
-
-                {move || {
-                    either!(
-                        active_view.get(),
-                        ActiveView::Settings => view! {
-                            <SettingsPanel
-                                settings=settings
-                                locations=locations
-                                on_saved=on_settings_saved
-                                set_error=error.write_only()
-                            />
-                        },
-                        ActiveView::System => view! {
-                            <SystemPackages set_error=error.write_only() />
-                        },
-                        ActiveView::List => view! {
-                            <div class="app-groups">
-                                <Show
-                                    when=move || !grouped.with(BTreeMap::is_empty)
-                                    fallback=move || {
-                                        view! {
-                                            <p class="empty">{move || t().list.empty}</p>
-                                        }
-                                    }
-                                >
-                                    <For
-                                        each=move || {
-                                            grouped.with(|map| map.keys().copied().collect::<Vec<_>>())
-                                        }
-                                        key=|&category| category
-                                        let(category)
                                     >
-                                        <section class="app-group">
-                                            {category
-                                                .map(|cat| {
-                                                    view! {
-                                                        <h2 class="group-title">
-                                                            {move || t().standard_category(cat)}
-                                                        </h2>
-                                                    }
-                                                })}
-                                            <div class="app-list">
-                                                <For
-                                                    each=move || {
-                                                        grouped.with(|map| {
-                                                            map.get(&category).cloned().unwrap_or_default()
-                                                        })
-                                                    }
-                                                    key=|app| (Arc::clone(&app.id), row_fingerprint(app))
-                                                    let(app)
-                                                >
-                                                    <AppRow app=app selected_id=selected_id />
-                                                </For>
-                                            </div>
-                                        </section>
-                                    </For>
-                                </Show>
-                            </div>
-                        },
-                    )
-                }}
+                                        <For
+                                            each=move || {
+                                                grouped.with(|map| map.keys().copied().collect::<Vec<_>>())
+                                            }
+                                            key=|&category| category
+                                            let(category)
+                                        >
+                                            <section class="app-group">
+                                                {category
+                                                    .map(|cat| {
+                                                        view! {
+                                                            <h2 class="group-title">
+                                                                {move || t().standard_category(cat)}
+                                                            </h2>
+                                                        }
+                                                    })}
+                                                <div class="app-list">
+                                                    <For
+                                                        each=move || {
+                                                            grouped.with(|map| {
+                                                                map.get(&category).cloned().unwrap_or_default()
+                                                            })
+                                                        }
+                                                        key=|app| (Arc::clone(&app.id), row_fingerprint(app))
+                                                        let(app)
+                                                    >
+                                                        <AppRow app=app selected_id=selected_id />
+                                                    </For>
+                                                </div>
+                                            </section>
+                                        </For>
+                                    </Show>
+                                </div>
+                            },
+                        )
+                    }}
+                </div>
 
                 {move || {
-                    selected
-                        .get()
+                    show_list()
+                        .then(|| selected.get())
+                        .flatten()
                         .map(|app| {
                             view! {
                                 <DetailsPanel
@@ -711,7 +758,14 @@ fn AppRow(app: Arc<AppInfo>, selected_id: RwSignal<Option<Arc<str>>>) -> impl In
     let managed = app.managed;
 
     view! {
-        <button class="app-row" on:click=move |_| selected_id.set(Some(Arc::clone(&id)))>
+        <button
+            class="app-row"
+            class:active={
+                let id = Arc::clone(&id);
+                move || selected_id.with(|cur| cur.as_deref() == Some(id.as_ref()))
+            }
+            on:click=move |_| selected_id.set(Some(Arc::clone(&id)))
+        >
             <span class="app-icon">
                 {match icon {
                     Some(source) => Either::Left(view! { <img src=source alt="" /> }),

@@ -23,6 +23,7 @@ pub(super) const CATALOG: Catalog = Catalog {
         subtitle: "Застосунки, AppImage та архіви в одному місці",
     },
     nav: NavStrings {
+        menu: "Меню",
         installed: "Встановлені",
         managed: "Керовані",
         system: "Системні пакети",
