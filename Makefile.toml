@@ -137,12 +137,12 @@ description = "Build the speed-optimized release WebAssembly frontend via Trunk.
 command = "trunk"
 args = ["build", "--release", "--cargo-profile", "wasm-release"]
 
-[tasks.ui-dev]
+[tasks.ui-watch]
 category = "Frontend"
-description = "Serve the Leptos WebAssembly frontend in dev mode via Trunk."
+description = "Watch and rebuild the Leptos WebAssembly frontend into dist/ via Trunk."
 env = { RUSTFLAGS = "--cfg erase_components" }
 command = "trunk"
-args = ["serve"]
+args = ["watch"]
 
 # ==============================================================================
 # Development & Linux Bundling (Tauri)
@@ -151,6 +151,7 @@ args = ["serve"]
 [tasks.dev]
 category = "Tauri & Bundling"
 description = "Run the Tauri desktop app in development mode."
+env = { RUSTFLAGS = "--cfg erase_components" }
 command = "cargo"
 args = ["tauri", "dev", "${@}"]
 

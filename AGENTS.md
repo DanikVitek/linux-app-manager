@@ -5,7 +5,7 @@
 Desktop application for managing Linux applications (AppImages, archive bundles, `.desktop` entries, and read-only system packages).
 
 - **Workspace members** (Rust edition 2024):
-  - `src/` (`linux-app-manager-ui`) — Leptos 0.8 SSR + Hydrated frontend (lib + bin; `ssr` feature on native, `hydrate` feature bundled to WebAssembly by Trunk; `csr` feature kept available for standalone browser debugging).
+  - `src/` (`linux-app-manager-ui`) — Leptos 0.8 SSR + Hydrated frontend (lib + bin; `ssr` feature on native, `hydrate` feature bundled to WebAssembly by Trunk).
   - `crates/backend/` (`lam-backend`) — Pure native Linux backend (no Tauri dependency): desktop/XDG/MIME/icon management, bundle extraction/install, settings, CLI parsing, `AppState`, and the `HostActions` trait for desktop GUI callbacks.
   - `src-tauri/` (`linux-app-manager`) — Thin Tauri v2 desktop host: implements `HostActions`, exposes the single binary IPC dispatcher `leptos_server_fn`, and serves SSR HTML + static Trunk assets over the `lam://localhost/` custom URI scheme (`register_asynchronous_uri_scheme_protocol`) with no open TCP port.
   - `crates/api-types/` (`api-types`) — Plain-data IPC DTOs and sanitizers shared by native and `wasm32` targets.
@@ -120,7 +120,7 @@ Workflow tasks are orchestrated via **`cargo-make`** in `Makefile.toml`:
 - **Development & Bundling**:
   ```bash
   cargo make dev            # run Tauri dev app
-  cargo make ui-dev         # serve Trunk frontend only
+  cargo make ui-watch       # watch and rebuild Trunk frontend into dist/
   cargo make bundle         # build deb, rpm, and appimage (or bundle-deb / bundle-rpm / bundle-appimage)
   ```
 - **Verification before committing**:
