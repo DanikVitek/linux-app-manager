@@ -201,10 +201,10 @@ echo "Regenerated Linux raster icons. Re-export 32x32.png and 64x64.png from ass
 
 [tasks.check]
 category = "Workflows"
-description = "Standard pre-commit verification (tests, native + wasm clippy, debug Trunk build)."
-dependencies = ["test", "clippy", "ui-build"]
+description = "Standard pre-commit verification (debug Trunk build, tests, native + wasm clippy)."
+dependencies = ["ui-build", "test", "clippy"]
 
 [tasks.ci]
 category = "Workflows"
-description = "Full verification (format check, tests, clippy, release WASM build, desktop validation)."
-dependencies = ["fmt-check", "test", "clippy", "ui-build-release", "validate-desktop"]
+description = "Full verification (format check, desktop validation, release WASM build, tests, clippy)."
+dependencies = ["fmt-check", "validate-desktop", "ui-build-release", "test", "clippy"]

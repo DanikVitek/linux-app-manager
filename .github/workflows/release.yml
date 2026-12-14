@@ -1,0 +1,224 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'Existing v* tag to build and attach bundles to (defaults to selected ref)'
+        required: false
+        type: string
+
+concurrency:
+  group: release-${{ inputs.tag || github.ref }}
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    name: Verify & build WASM frontend
+    runs-on: ubuntu-24.04
+    outputs:
+      tag: ${{ steps.meta.outputs.tag }}
+    steps:
+      - name: Checkout tagged commit
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.tag || github.ref }}
+
+      - name: Validate tag and Cargo.toml version
+        id: meta
+        env:
+          INPUT_TAG: ${{ inputs.tag }}
+        run: |
+          set -euo pipefail
+          TAG="${INPUT_TAG:-$GITHUB_REF_NAME}"
+          if [[ ! "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+([+-].+)?$ ]]; then
+            echo "::error::Release tag '$TAG' must match vX.Y.Z (optional prerelease/build suffix)."
+            exit 1
+          fi
+
+          CARGO_VERSION=$(python3 -c '
+          import tomllib
+          root = tomllib.load(open("Cargo.toml", "rb"))["workspace"]["package"]["version"]
+          pkg = tomllib.load(open("src-tauri/Cargo.toml", "rb"))["package"]
+          print(root if pkg.get("version") == {"workspace": True} else pkg["version"])
+          ')
+          TAG_VERSION="${TAG#v}"
+          if [[ "$TAG_VERSION" != "$CARGO_VERSION" ]]; then
+            echo "::error::Tag version ($TAG_VERSION) does not match Cargo.toml version ($CARGO_VERSION)."
+            exit 1
+          fi
+
+          echo "tag=$TAG" >> "$GITHUB_OUTPUT"
+
+      - name: Install Linux dependencies
+        uses: ./.github/actions/install-linux-deps
+
+      - name: Install nightly rustfmt
+        uses: dtolnay/rust-toolchain@nightly
+        with:
+          components: rustfmt
+
+      - name: Install stable Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: wasm32-unknown-unknown
+          components: clippy
+
+      - name: Cache Cargo and build artifacts
+        uses: Swatinem/rust-cache@v2
+
+      - name: Cache Trunk tools
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/trunk
+          key: ${{ runner.os }}-${{ runner.arch }}-trunk-${{ hashFiles('Cargo.lock', 'index.html', 'Trunk.toml') }}
+          restore-keys: |
+            ${{ runner.os }}-${{ runner.arch }}-trunk-
+
+      - name: Install CI tools
+        uses: taiki-e/install-action@v2
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        with:
+          tool: |
+            trunk
+            cargo-make
+            leptosfmt
+
+      - name: Run full verification (builds release dist/)
+        run: cargo make ci
+
+      - name: Upload prebuilt WASM frontend
+        uses: actions/upload-artifact@v4
+        with:
+          name: frontend-dist
+          path: dist/
+          if-no-files-found: error
+          retention-days: 1
+
+  build:
+    name: Bundle Linux (${{ matrix.arch }})
+    needs: verify
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: x86_64
+            runner: ubuntu-24.04
+          - arch: aarch64
+            runner: ubuntu-24.04-arm
+    runs-on: ${{ matrix.runner }}
+    steps:
+      - name: Checkout tagged commit
+        uses: actions/checkout@v4
+        with:
+          ref: refs/tags/${{ needs.verify.outputs.tag }}
+
+      - name: Download prebuilt WASM frontend
+        uses: actions/download-artifact@v4
+        with:
+          name: frontend-dist
+          path: dist
+
+      - name: Install Linux dependencies
+        uses: ./.github/actions/install-linux-deps
+
+      - name: Install stable Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache Cargo and build artifacts
+        uses: Swatinem/rust-cache@v2
+
+      - name: Install Tauri CLI v2
+        uses: taiki-e/install-action@v2
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        with:
+          tool: tauri-cli@2
+
+      - name: Build Linux bundles (.deb, .rpm, .AppImage)
+        env:
+          APPIMAGE_EXTRACT_AND_RUN: 1
+        run: cargo tauri build --config '{"build":{"beforeBuildCommand":null}}'
+
+      - name: Stage and normalize bundle filenames
+        run: |
+          set -euo pipefail
+          shopt -s nullglob
+          mkdir -p staged-bundles
+
+          stage_bundle() {
+            local dir="$1"
+            local ext="$2"
+            local files=("$dir"/*."$ext")
+            if [[ ${#files[@]} -ne 1 ]]; then
+              echo "::error::Expected exactly 1 .$ext file in $dir, found ${#files[@]}."
+              ls -la "$dir" || true
+              exit 1
+            fi
+            local src="${files[0]}"
+            local base
+            base=$(basename "$src")
+            local dest="${base/#Linux App Manager/linux-app-manager}"
+            dest="${dest// /-}"
+            cp -v "$src" "staged-bundles/$dest"
+          }
+
+          stage_bundle target/release/bundle/deb deb
+          stage_bundle target/release/bundle/rpm rpm
+          stage_bundle target/release/bundle/appimage AppImage
+          ls -lh staged-bundles
+
+      - name: Upload staged bundles
+        uses: actions/upload-artifact@v4
+        with:
+          name: bundles-${{ matrix.arch }}
+          path: staged-bundles/
+          if-no-files-found: error
+          retention-days: 1
+
+  publish:
+    name: Populate GitHub Release
+    needs: [verify, build]
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - name: Download all architecture bundles
+        uses: actions/download-artifact@v4
+        with:
+          pattern: bundles-*
+          path: release-assets
+          merge-multiple: true
+
+      - name: Generate SHA256SUMS.txt and populate release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_REPO: ${{ github.repository }}
+          TAG: ${{ needs.verify.outputs.tag }}
+        run: |
+          set -euo pipefail
+          cd release-assets
+          LC_ALL=C sha256sum *.AppImage *.deb *.rpm > SHA256SUMS.txt
+          cat SHA256SUMS.txt
+
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" --clobber *.AppImage *.deb *.rpm SHA256SUMS.txt
+          else
+            extra_args=()
+            if [[ "$TAG" == *-* ]]; then
+              extra_args+=(--prerelease)
+            fi
+            gh release create "$TAG" \
+              --draft \
+              --title "Linux App Manager $TAG" \
+              --generate-notes \
+              "${extra_args[@]}" \
+              *.AppImage *.deb *.rpm SHA256SUMS.txt
+          fi

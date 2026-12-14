@@ -103,9 +103,12 @@ Desktop application for managing Linux applications (AppImages, archive bundles,
   - Keep the canonical editable vector sources in `assets/icon.vectorcraft` (detailed 4-book design for 128px+ and `icon.svg`) and `assets/icon-small.vectorcraft` (simplified 2-book optical-size design for `32x32.png`, `64x64.png`, and `icon-small.svg`), both on 512×512 transparent artboards; verify via `render_preview`.
   - Export scalable `src-tauri/icons/icon.svg` and a 1024×1024 RGBA PNG with `background: "transparent"`, run `cargo make icons` (wraps `cargo tauri icon` and strips non-Linux outputs `icon.icns`, `icon.ico`, `Square*Logo.png`, `StoreLogo.png`, `ios/`, `android/`), and re-export `32x32.png` / `64x64.png` from `assets/icon-small.vectorcraft`.
 - **Linux Tauri bundles** (`src-tauri/tauri.conf.json`):
-  - Configured targets: `["deb", "rpm", "appimage"]`.
+  - Configured targets: `["deb", "rpm", "appimage"]`; app version is inherited from root `Cargo.toml` (`[workspace.package] version`) rather than duplicated in `tauri.conf.json`.
   - All three bundles install the hicolor PNG sizes plus `icon.svg` under `/usr/share/icons/hicolor/scalable/apps/linux-app-manager.svg`, install the KDE KIO Service Menu `src-tauri/linux/linux-app-manager-install.desktop` under `/usr/share/kio/servicemenus/linux-app-manager-install.desktop`, and use the bilingual (`en-US`/`uk-UA`) Freedesktop template `src-tauri/linux/linux-app-manager.desktop` (`StartupWMClass=linux-app-manager`).
   - When modifying icons, desktop metadata, or bundling config, verify with `cargo make validate-desktop` and `cargo make bundle` (or `bundle-deb` / `bundle-rpm` / `bundle-appimage`).
+- **GitHub Actions CI/CD** (`.github/workflows/`):
+  - `ci.yml` runs `cargo make ci` on `ubuntu-24.04` for PRs and pushes to `main` using the shared `.github/actions/install-linux-deps` composite action.
+  - `release.yml` triggers on `v*` tag pushes (and `workflow_dispatch`), validates the tag against `Cargo.toml`'s version, builds `dist/` once during `cargo make ci`, compiles native `x86_64` (`ubuntu-24.04`) and `aarch64` (`ubuntu-24.04-arm`) `.deb`/`.rpm`/`.AppImage` bundles with `beforeBuildCommand: null` and normalized `linux-app-manager*` filenames, generates `SHA256SUMS.txt`, and creates a draft GitHub Release (or updates assets on an existing release).
 
 ## Formatting, Verification & VCS Workflow
 
@@ -125,8 +128,8 @@ Workflow tasks are orchestrated via **`cargo-make`** in `Makefile.toml`:
   ```
 - **Verification before committing**:
   ```bash
-  cargo make check          # test + clippy (native & wasm32) + debug trunk build
-  cargo make ci             # fmt-check + test + clippy + release wasm build + validate-desktop
+  cargo make check          # debug trunk build + test + clippy (native & wasm32)
+  cargo make ci             # fmt-check + validate-desktop + release wasm build + test + clippy
   ```
   Individual targets: `cargo make test` (or `test-backend`, `test-api`, `test-ui`), `cargo make clippy` (`clippy-native`, `clippy-wasm`), `cargo make ui-build`, `cargo make ui-build-release`, `cargo make validate-desktop`.
   Run `cargo make ui-build-release` (or `cargo make ci`) whenever changing release profiles, `index.html`, or WASM dependencies.
